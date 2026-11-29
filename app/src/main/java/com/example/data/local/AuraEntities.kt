@@ -1,0 +1,184 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "provider_configs")
+data class ProviderConfigEntity(
+    @PrimaryKey val providerId: String,
+    val displayName: String,
+    val category: String, // TEXT, IMAGE, VIDEO, VOICE, STOCK, YOUTUBE
+    val baseUrl: String,
+    val defaultModel: String,
+    val availableModelsCsv: String = "",
+    val requiresApiKey: Boolean = true,
+    val enabled: Boolean = true,
+    val priorityOrder: Int = 10,
+    val estimatedCostPer1kUnits: Double = 0.0,
+    val lastStatus: String = "UNCHECKED", // CONNECTED, RATE_LIMITED, ERROR, BUILT_IN, LOCAL_READY, UNCHECKED
+    val lastLatencyMs: Long = 0L,
+    val lastError: String = "",
+    val totalRequests: Int = 0,
+    val totalTokensOrUnits: Long = 0L,
+    val totalSpendUsd: Double = 0.0,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "local_job_queue")
+data class LocalJobQueueEntity(
+    @PrimaryKey val jobId: String,
+    val workflowName: String,
+    val channelId: String,
+    val currentStep: Int, // 1..15 for Autonomous Daily Workflow
+    val totalSteps: Int = 15,
+    val status: String, // PENDING, RUNNING, PAUSED, COMPLETED, FAILED, STOPPED
+    val idempotencyKey: String,
+    val checkpointJson: String = "{}",
+    val retryCount: Int = 0,
+    val lastError: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "screen_action_logs")
+data class ScreenActionLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val actionType: String, // TAP, SWIPE, SCROLL, SET_TEXT, READ_SCREEN, OPEN_APP, GLOBAL_BACK
+    val targetLabel: String,
+    val details: String,
+    val outcome: String, // SUCCESS, FAILED, PAUSED, STOPPED
+    val screenshotSummary: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "local_analytics_snapshots")
+data class LocalAnalyticsSnapshotEntity(
+    @PrimaryKey val snapshotId: String,
+    val channelId: String,
+    val dateLabel: String,
+    val ctrPercent: Double,
+    val avgViewDurationSec: Int,
+    val retentionPercent: Double,
+    val watchHours: Double,
+    val returningViewers: Int,
+    val subscriberConversionPercent: Double,
+    val searchTrafficPercent: Double,
+    val suggestedTrafficPercent: Double,
+    val views: Long,
+    val spendUsd: Double,
+    val strategyRecommendation: String = "",
+    val recordedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "channel_schedules")
+data class ChannelScheduleEntity(
+    @PrimaryKey val channelId: String,
+    val channelTitle: String,
+    val enabled: Boolean = false,
+    val videosPerDay: Int = 1,
+    val publishHoursCsv: String = "9,15,20",
+    val allowedTopicsCsv: String = "AI,Technology,Explainers",
+    val autoPublish: Boolean = false,
+    val maxDailyBudgetUsd: Double = 5.0,
+    val timezone: String = "UTC",
+    val lastRunAtMs: Long = 0L,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "tool_upgrade_history")
+data class ToolUpgradeHistoryEntity(
+    @PrimaryKey val upgradeId: String,
+    val toolName: String,
+    val platform: String,
+    val previousStateJson: String,
+    val newStateJson: String,
+    val sandboxReport: String,
+    val status: String, // APPLIED, ROLLED_BACK, REJECTED
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "agency_agents")
+data class AgencyAgentEntity(
+    @PrimaryKey val agentId: String,
+    val name: String,
+    val originalName: String,
+    val division: String,
+    val divisionLabel: String,
+    val teamTag: String, // YOUTUBE_SPECIALIST, DEVELOPMENT, MARKETPLACE, EXTERNAL
+    val description: String,
+    val vibe: String = "",
+    val systemPrompt: String,
+    val allowedToolsCsv: String,
+    val maxActionsPerRun: Int = 6,
+    val maxDailyBudgetUsd: Double = 3.0,
+    val version: String = "1.0.0",
+    val previousVersionJson: String = "",
+    val sourcePath: String = "",
+    val sourceUrl: String = "",
+    val license: String = "MIT",
+    val attribution: String = "msitarzewski/agency-agents — Copyright (c) 2025 AgentLand Contributors",
+    val enabled: Boolean = false,
+    val importedFromExternal: Boolean = false,
+    val evaluationReport: String = "MIT License verified • Static prompt inspection passed",
+    val totalRuns: Int = 0,
+    val lastRunStatus: String = "READY",
+    val lastOutputSummary: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "agency_version_history")
+data class AgencyVersionHistoryEntity(
+    @PrimaryKey val historyId: String,
+    val agentId: String,
+    val version: String,
+    val snapshotJson: String,
+    val action: String, // IMPORTED, UPDATED, ROLLED_BACK, ACTIVATED
+    val notes: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "shared_memory_entries")
+data class SharedMemoryEntryEntity(
+    @PrimaryKey val memoryKey: String,
+    val namespace: String, // youtube_ops, dev_ci, strategy, global
+    val value: String,
+    val ownerAgentId: String,
+    val readRolesCsv: String, // "*" or comma-separated agentIds / teamTags
+    val writeRolesCsv: String, // comma-separated agentIds / OWNER
+    val version: Int = 1,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "agent_conversation_logs")
+data class AgentConversationLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val threadId: String,
+    val fromAgentId: String,
+    val toAgentId: String,
+    val taskType: String, // DELEGATION, A2A_HANDOFF, DELIVERABLE, MEMORY_WRITE, TOOL_AUDIT, ERROR
+    val message: String,
+    val deliverableSummary: String = "",
+    val status: String = "COMPLETED",
+    val errorDetails: String = "",
+    val tokensOrCost: Double = 0.0,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "build_repair_history")
+data class BuildRepairHistoryEntity(
+    @PrimaryKey val recordId: String,
+    val repoFullName: String,
+    val workflowRunId: Long,
+    val runNumber: Int,
+    val branch: String,
+    val commitSha: String,
+    val errorCategory: String, // GRADLE_ERROR, KOTLIN_COMPILE, DEPENDENCY_CONFLICT, ANDROID_SDK, SIGNING_ERROR, TEST_FAILURE, CLEAN
+    val diagnosis: String,
+    val proposedFixSummary: String,
+    val repairAttemptCount: Int,
+    val status: String, // DIAGNOSED, PATCH_PUSHED, RETRIED, SUCCEEDED, LIMIT_REACHED
+    val artifactUrl: String = "",
+    val apkSha256: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+

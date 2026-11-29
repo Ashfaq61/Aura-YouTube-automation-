@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: aura_empire
+      POSTGRES_USER: aura
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_prod}
+    volumes:
+      - aura_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aura -d aura_empire"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - aura_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  aura_api:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: 8787
+      DATABASE_URL: postgres://aura:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/aura_empire
+      REDIS_URL: redis://redis:6379
+      AURA_COMPANION_TOKEN: ${AURA_COMPANION_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - aura_worker_state:/app/data
+
+  aura_worker:
+    build: .
+    command: ["node", "worker.js"]
+    environment:
+      DATABASE_URL: postgres://aura:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/aura_empire
+      REDIS_URL: redis://redis:6379
+      WORKER_POLL_MS: 5000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - aura_worker_state:/app/data
+
+volumes:
+  aura_pg_data:
+  aura_redis_data:
+  aura_worker_state:

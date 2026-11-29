@@ -1,0 +1,271 @@
+{
+  "entities": {
+    "UserCompanyProfile": {
+      "title": "UserCompanyProfile",
+      "description": "Authenticated owner profile and autonomous YouTube company guardrails.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "companyName": { "type": "string" },
+        "automationEnabled": { "type": "boolean" },
+        "dailyVideoLimit": { "type": "integer" },
+        "dailyBudgetUsd": { "type": "number" },
+        "spentTodayUsd": { "type": "number" },
+        "preferredPublishHours": { "type": "array" },
+        "allowedCategories": { "type": "array" },
+        "publishingMode": { "type": "string", "enum": ["AUTONOMOUS", "APPROVAL_REQUIRED", "DRAFT_ONLY"] },
+        "emergencyStopActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "companyName", "automationEnabled", "dailyVideoLimit", "dailyBudgetUsd", "publishingMode", "emergencyStopActive", "createdAt", "updatedAt"]
+    },
+    "ManagedChannel": {
+      "title": "ManagedChannel",
+      "description": "YouTube channel branding, configuration, and connection metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelTitle": { "type": "string" },
+        "niche": { "type": "string" },
+        "handle": { "type": "string" },
+        "description": { "type": "string" },
+        "keywords": { "type": "array" },
+        "youtubeChannelId": { "type": "string" },
+        "connectionStatus": { "type": "string" },
+        "subscriberCount": { "type": "integer" },
+        "viewCount": { "type": "integer" },
+        "videoCount": { "type": "integer" },
+        "targetLanguage": { "type": "string" },
+        "brandPaletteHex": { "type": "string" },
+        "playlists": { "type": "array" },
+        "setupStepsCompleted": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "channelTitle", "niche", "connectionStatus", "createdAt", "updatedAt"]
+    },
+    "TrendOpportunity": {
+      "title": "TrendOpportunity",
+      "description": "Ranked content opportunity discovered by research agents.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "topic": { "type": "string" },
+        "source": { "type": "string" },
+        "format": { "type": "string" },
+        "momentumScore": { "type": "number" },
+        "competitionScore": { "type": "number" },
+        "demandScore": { "type": "number" },
+        "originalityScore": { "type": "number" },
+        "estimatedCostUsd": { "type": "number" },
+        "copyrightRiskScore": { "type": "number" },
+        "relevanceScore": { "type": "number" },
+        "overallRankScore": { "type": "number" },
+        "summary": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "topic", "source", "format", "overallRankScore", "status", "createdAt", "updatedAt"]
+    },
+    "CompetitorProfile": {
+      "title": "CompetitorProfile",
+      "description": "Public competitor intelligence and content gap analysis.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "competitorName": { "type": "string" },
+        "competitorYtId": { "type": "string" },
+        "niche": { "type": "string" },
+        "uploadFrequency": { "type": "string" },
+        "avgDurationSec": { "type": "integer" },
+        "engagementRate": { "type": "number" },
+        "popularTopics": { "type": "array" },
+        "thumbnailPatterns": { "type": "string" },
+        "contentGaps": { "type": "array" },
+        "originalStrategy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "competitorName", "niche", "createdAt", "updatedAt"]
+    },
+    "VideoProductionJob": {
+      "title": "VideoProductionJob",
+      "description": "End-to-end video factory job from topic research to MP4 render, SEO, QA, and YouTube publishing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "topic": { "type": "string" },
+        "format": { "type": "string" },
+        "language": { "type": "string" },
+        "stage": { "type": "string" },
+        "hook": { "type": "string" },
+        "script": { "type": "string" },
+        "storyboardJson": { "type": "string" },
+        "factCheckNotes": { "type": "string" },
+        "seoTitle": { "type": "string" },
+        "seoDescription": { "type": "string" },
+        "seoTags": { "type": "array" },
+        "seoHashtags": { "type": "array" },
+        "chaptersText": { "type": "string" },
+        "pinnedComment": { "type": "string" },
+        "thumbnailText": { "type": "string" },
+        "abTitleVariants": { "type": "array" },
+        "localMp4Path": { "type": "string" },
+        "localThumbnailPath": { "type": "string" },
+        "youtubeVideoId": { "type": "string" },
+        "visibility": { "type": "string" },
+        "scheduledPublishAt": { "type": "string" },
+        "qaPassed": { "type": "boolean" },
+        "copyrightRiskNotes": { "type": "string" },
+        "costUsd": { "type": "number" },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "topic", "format", "language", "stage", "qaPassed", "createdAt", "updatedAt"]
+    },
+    "AgentTaskRecord": {
+      "title": "AgentTaskRecord",
+      "description": "Task queue item executed by one of the 20 specialized autonomous agents.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "agentRole": { "type": "string" },
+        "title": { "type": "string" },
+        "inputSummary": { "type": "string" },
+        "outputSummary": { "type": "string" },
+        "status": { "type": "string" },
+        "modelUsed": { "type": "string" },
+        "providerUsed": { "type": "string" },
+        "costUsd": { "type": "number" },
+        "durationMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "agentRole", "title", "status", "createdAt", "updatedAt"]
+    },
+    "AgentMessageRecord": {
+      "title": "AgentMessageRecord",
+      "description": "Persistent inter-agent communication and AURA AI assistant chat history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fromAgent": { "type": "string" },
+        "toAgent": { "type": "string" },
+        "threadId": { "type": "string" },
+        "content": { "type": "string" },
+        "decisionType": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fromAgent", "toAgent", "threadId", "content", "createdAt", "updatedAt"]
+    },
+    "CommunityCommentItem": {
+      "title": "CommunityCommentItem",
+      "description": "YouTube audience comment analysis, spam filtering, and drafted replies.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "ytCommentId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "commentText": { "type": "string" },
+        "category": { "type": "string" },
+        "suggestedReply": { "type": "string" },
+        "suggestedTopic": { "type": "string" },
+        "replyStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "authorName", "commentText", "category", "replyStatus", "createdAt", "updatedAt"]
+    },
+    "DiscoveredToolItem": {
+      "title": "DiscoveredToolItem",
+      "description": "Open-source GitHub or Hugging Face project inspected for safety and compatibility.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "sourcePlatform": { "type": "string" },
+        "repoUrl": { "type": "string" },
+        "license": { "type": "string" },
+        "stars": { "type": "integer" },
+        "hardwareReq": { "type": "string" },
+        "securityStatus": { "type": "string" },
+        "compatibilityResult": { "type": "string" },
+        "technicalReport": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "sourcePlatform", "repoUrl", "securityStatus", "enabled", "createdAt", "updatedAt"]
+    },
+    "AuditLogItem": {
+      "title": "AuditLogItem",
+      "description": "Immutable execution, screen automation, API call, and budget audit trail.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string" },
+        "actor": { "type": "string" },
+        "action": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string" },
+        "costUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "actor", "action", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserCompanyProfile" },
+      "description": "Owner company configuration and spending limits."
+    },
+    "/users/{userId}/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/ManagedChannel" },
+      "description": "Managed YouTube channels."
+    },
+    "/users/{userId}/trends/{trendId}": {
+      "schema": { "$ref": "#/entities/TrendOpportunity" },
+      "description": "Ranked content opportunities."
+    },
+    "/users/{userId}/competitors/{competitorId}": {
+      "schema": { "$ref": "#/entities/CompetitorProfile" },
+      "description": "Competitor research records."
+    },
+    "/users/{userId}/productions/{productionId}": {
+      "schema": { "$ref": "#/entities/VideoProductionJob" },
+      "description": "AI Video Factory jobs."
+    },
+    "/users/{userId}/agent_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AgentTaskRecord" },
+      "description": "Multi-agent execution queue."
+    },
+    "/users/{userId}/agent_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AgentMessageRecord" },
+      "description": "Inter-agent conversations and AURA chat history."
+    },
+    "/users/{userId}/community_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/CommunityCommentItem" },
+      "description": "Audience comment analysis and replies."
+    },
+    "/users/{userId}/discovered_tools/{toolId}": {
+      "schema": { "$ref": "#/entities/DiscoveredToolItem" },
+      "description": "Evaluated open-source tools and models."
+    },
+    "/users/{userId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogItem" },
+      "description": "Execution history and audit logs."
+    }
+  }
+}

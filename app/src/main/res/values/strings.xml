@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">AURA AI</string>
+    <string name="accessibility_service_description">AURA AI Screen Automation assists with YouTube Studio settings and workflows not exposed via official APIs. Visible automation indicator and emergency stop are always active.</string>
+    <string name="accessibility_service_label">AURA AI Screen Controller</string>
+</resources>

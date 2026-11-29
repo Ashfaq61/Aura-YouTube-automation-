@@ -1,0 +1,359 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isBoundedList(data, key, maxItems) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxItems);
+    }
+
+    function isValidTimestampsOnCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTimestampsOnUpdate(data, prev) {
+      return data.createdAt == prev.createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserCompanyProfile(data, userId) {
+      return data.userId == userId &&
+             isOptionalString(data, 'email', 200) &&
+             isOptionalString(data, 'displayName', 100) &&
+             isBoundedString(data.companyName, 1, 100) &&
+             data.automationEnabled is bool &&
+             data.dailyVideoLimit is int && data.dailyVideoLimit >= 1 && data.dailyVideoLimit <= 20 &&
+             data.dailyBudgetUsd is number && data.dailyBudgetUsd >= 0.0 && data.dailyBudgetUsd <= 5000.0 &&
+             (!('spentTodayUsd' in data) || (data.spentTodayUsd is number && data.spentTodayUsd >= 0.0)) &&
+             isBoundedList(data, 'preferredPublishHours', 24) &&
+             isBoundedList(data, 'allowedCategories', 30) &&
+             data.publishingMode in ['AUTONOMOUS', 'APPROVAL_REQUIRED', 'DRAFT_ONLY'] &&
+             data.emergencyStopActive is bool;
+    }
+
+    function isValidManagedChannel(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.channelTitle, 1, 120) &&
+             isBoundedString(data.niche, 1, 120) &&
+             isOptionalString(data, 'handle', 80) &&
+             isOptionalString(data, 'description', 5000) &&
+             isBoundedList(data, 'keywords', 40) &&
+             isOptionalString(data, 'youtubeChannelId', 128) &&
+             data.connectionStatus in ['DRAFT', 'CONNECTED', 'NEEDS_MANUAL_VERIFICATION', 'DISCONNECTED'] &&
+             (!('subscriberCount' in data) || data.subscriberCount is int) &&
+             (!('viewCount' in data) || data.viewCount is int) &&
+             (!('videoCount' in data) || data.videoCount is int) &&
+             isOptionalString(data, 'targetLanguage', 40) &&
+             isOptionalString(data, 'brandPaletteHex', 20) &&
+             isBoundedList(data, 'playlists', 30) &&
+             isBoundedList(data, 'setupStepsCompleted', 20);
+    }
+
+    function isValidTrendOpportunity(data, userId) {
+      return data.userId == userId &&
+             isOptionalString(data, 'channelId', 128) &&
+             isBoundedString(data.topic, 1, 240) &&
+             isBoundedString(data.source, 1, 60) &&
+             isBoundedString(data.format, 1, 40) &&
+             (!('momentumScore' in data) || data.momentumScore is number) &&
+             (!('competitionScore' in data) || data.competitionScore is number) &&
+             (!('demandScore' in data) || data.demandScore is number) &&
+             (!('originalityScore' in data) || data.originalityScore is number) &&
+             (!('estimatedCostUsd' in data) || data.estimatedCostUsd is number) &&
+             (!('copyrightRiskScore' in data) || data.copyrightRiskScore is number) &&
+             (!('relevanceScore' in data) || data.relevanceScore is number) &&
+             data.overallRankScore is number &&
+             isOptionalString(data, 'summary', 2000) &&
+             data.status in ['DISCOVERED', 'SELECTED', 'IN_PRODUCTION', 'ARCHIVED'];
+    }
+
+    function isValidCompetitorProfile(data, userId) {
+      return data.userId == userId &&
+             isOptionalString(data, 'channelId', 128) &&
+             isBoundedString(data.competitorName, 1, 120) &&
+             isOptionalString(data, 'competitorYtId', 128) &&
+             isBoundedString(data.niche, 1, 120) &&
+             isOptionalString(data, 'uploadFrequency', 80) &&
+             (!('avgDurationSec' in data) || data.avgDurationSec is int) &&
+             (!('engagementRate' in data) || data.engagementRate is number) &&
+             isBoundedList(data, 'popularTopics', 25) &&
+             isOptionalString(data, 'thumbnailPatterns', 1000) &&
+             isBoundedList(data, 'contentGaps', 25) &&
+             isOptionalString(data, 'originalStrategy', 3000);
+    }
+
+    function isValidVideoProductionJob(data, userId) {
+      return data.userId == userId &&
+             isOptionalString(data, 'channelId', 128) &&
+             isBoundedString(data.topic, 1, 240) &&
+             isBoundedString(data.format, 1, 40) &&
+             isBoundedString(data.language, 1, 40) &&
+             data.stage in ['TOPIC_SELECTED', 'RESEARCHED', 'SCRIPTED', 'MEDIA_GENERATED', 'RENDERED_MP4', 'SEO_READY', 'QA_PASSED', 'QUEUED_PUBLISH', 'PUBLISHED', 'FAILED', 'AWAITING_APPROVAL'] &&
+             isOptionalString(data, 'hook', 1000) &&
+             isOptionalString(data, 'script', 20000) &&
+             isOptionalString(data, 'storyboardJson', 20000) &&
+             isOptionalString(data, 'factCheckNotes', 4000) &&
+             isOptionalString(data, 'seoTitle', 140) &&
+             isOptionalString(data, 'seoDescription', 5000) &&
+             isBoundedList(data, 'seoTags', 40) &&
+             isBoundedList(data, 'seoHashtags', 20) &&
+             isOptionalString(data, 'chaptersText', 3000) &&
+             isOptionalString(data, 'pinnedComment', 1000) &&
+             isOptionalString(data, 'thumbnailText', 120) &&
+             isBoundedList(data, 'abTitleVariants', 10) &&
+             isOptionalString(data, 'localMp4Path', 500) &&
+             isOptionalString(data, 'localThumbnailPath', 500) &&
+             isOptionalString(data, 'youtubeVideoId', 128) &&
+             isOptionalString(data, 'visibility', 30) &&
+             isOptionalString(data, 'scheduledPublishAt', 64) &&
+             data.qaPassed is bool &&
+             isOptionalString(data, 'copyrightRiskNotes', 2000) &&
+             (!('costUsd' in data) || data.costUsd is number) &&
+             isOptionalString(data, 'errorMessage', 2000);
+    }
+
+    function isValidAgentTaskRecord(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.agentRole, 1, 80) &&
+             isBoundedString(data.title, 1, 200) &&
+             isOptionalString(data, 'inputSummary', 3000) &&
+             isOptionalString(data, 'outputSummary', 8000) &&
+             data.status in ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'] &&
+             isOptionalString(data, 'modelUsed', 100) &&
+             isOptionalString(data, 'providerUsed', 60) &&
+             (!('costUsd' in data) || data.costUsd is number) &&
+             (!('durationMs' in data) || data.durationMs is int);
+    }
+
+    function isValidAgentMessageRecord(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.fromAgent, 1, 80) &&
+             isBoundedString(data.toAgent, 1, 80) &&
+             isBoundedString(data.threadId, 1, 128) &&
+             isBoundedString(data.content, 1, 8000) &&
+             isOptionalString(data, 'decisionType', 60);
+    }
+
+    function isValidCommunityCommentItem(data, userId) {
+      return data.userId == userId &&
+             isOptionalString(data, 'channelId', 128) &&
+             isOptionalString(data, 'videoId', 128) &&
+             isOptionalString(data, 'ytCommentId', 128) &&
+             isBoundedString(data.authorName, 1, 120) &&
+             isBoundedString(data.commentText, 1, 3000) &&
+             data.category in ['QUESTION', 'PRAISE', 'CRITIQUE', 'SPAM', 'TOPIC_REQUEST'] &&
+             isOptionalString(data, 'suggestedReply', 2000) &&
+             isOptionalString(data, 'suggestedTopic', 240) &&
+             data.replyStatus in ['PENDING', 'APPROVED', 'POSTED', 'IGNORED_SPAM'];
+    }
+
+    function isValidDiscoveredToolItem(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.name, 1, 140) &&
+             data.sourcePlatform in ['GITHUB', 'HUGGING_FACE'] &&
+             isBoundedString(data.repoUrl, 1, 500) &&
+             isOptionalString(data, 'license', 80) &&
+             (!('stars' in data) || data.stars is int) &&
+             isOptionalString(data, 'hardwareReq', 300) &&
+             data.securityStatus in ['INSPECTED_SAFE', 'NEEDS_REVIEW', 'REJECTED'] &&
+             isOptionalString(data, 'compatibilityResult', 2000) &&
+             isOptionalString(data, 'technicalReport', 6000) &&
+             data.enabled is bool;
+    }
+
+    function isValidAuditLogItem(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.category, 1, 60) &&
+             isBoundedString(data.actor, 1, 80) &&
+             isBoundedString(data.action, 1, 240) &&
+             isOptionalString(data, 'details', 4000) &&
+             data.status in ['SUCCESS', 'WARNING', 'FAILURE', 'STOPPED'] &&
+             (!('costUsd' in data) || data.costUsd is number);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'companyName', 'automationEnabled', 'dailyVideoLimit', 'dailyBudgetUsd', 'publishingMode', 'emergencyStopActive', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'companyName', 'automationEnabled', 'dailyVideoLimit', 'dailyBudgetUsd', 'spentTodayUsd', 'preferredPublishHours', 'allowedCategories', 'publishingMode', 'emergencyStopActive', 'createdAt', 'updatedAt']) &&
+                       isValidUserCompanyProfile(incoming(), userId) &&
+                       isValidTimestampsOnCreate(incoming());
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       isValidUserCompanyProfile(incoming(), userId) &&
+                       isValidTimestampsOnUpdate(incoming(), existing()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'companyName', 'automationEnabled', 'dailyVideoLimit', 'dailyBudgetUsd', 'spentTodayUsd', 'preferredPublishHours', 'allowedCategories', 'publishingMode', 'emergencyStopActive', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /channels/{channelId} {
+        allow get: if isOwner(userId) && isValidId(channelId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(channelId) &&
+                         incoming().keys().hasAll(['userId', 'channelTitle', 'niche', 'connectionStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelTitle', 'niche', 'handle', 'description', 'keywords', 'youtubeChannelId', 'connectionStatus', 'subscriberCount', 'viewCount', 'videoCount', 'targetLanguage', 'brandPaletteHex', 'playlists', 'setupStepsCompleted', 'createdAt', 'updatedAt']) &&
+                         isValidManagedChannel(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(channelId) &&
+                         incoming().userId == existing().userId &&
+                         isValidManagedChannel(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channelTitle', 'niche', 'handle', 'description', 'keywords', 'youtubeChannelId', 'connectionStatus', 'subscriberCount', 'viewCount', 'videoCount', 'targetLanguage', 'brandPaletteHex', 'playlists', 'setupStepsCompleted', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(channelId);
+      }
+
+      match /trends/{trendId} {
+        allow get: if isOwner(userId) && isValidId(trendId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(trendId) &&
+                         incoming().keys().hasAll(['userId', 'topic', 'source', 'format', 'overallRankScore', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelId', 'topic', 'source', 'format', 'momentumScore', 'competitionScore', 'demandScore', 'originalityScore', 'estimatedCostUsd', 'copyrightRiskScore', 'relevanceScore', 'overallRankScore', 'summary', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidTrendOpportunity(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(trendId) &&
+                         incoming().userId == existing().userId &&
+                         isValidTrendOpportunity(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channelId', 'topic', 'source', 'format', 'momentumScore', 'competitionScore', 'demandScore', 'originalityScore', 'estimatedCostUsd', 'copyrightRiskScore', 'relevanceScore', 'overallRankScore', 'summary', 'status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(trendId);
+      }
+
+      match /competitors/{competitorId} {
+        allow get: if isOwner(userId) && isValidId(competitorId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(competitorId) &&
+                         incoming().keys().hasAll(['userId', 'competitorName', 'niche', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelId', 'competitorName', 'competitorYtId', 'niche', 'uploadFrequency', 'avgDurationSec', 'engagementRate', 'popularTopics', 'thumbnailPatterns', 'contentGaps', 'originalStrategy', 'createdAt', 'updatedAt']) &&
+                         isValidCompetitorProfile(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(competitorId) &&
+                         incoming().userId == existing().userId &&
+                         isValidCompetitorProfile(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channelId', 'competitorName', 'competitorYtId', 'niche', 'uploadFrequency', 'avgDurationSec', 'engagementRate', 'popularTopics', 'thumbnailPatterns', 'contentGaps', 'originalStrategy', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(competitorId);
+      }
+
+      match /productions/{productionId} {
+        allow get: if isOwner(userId) && isValidId(productionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(productionId) &&
+                         incoming().keys().hasAll(['userId', 'topic', 'format', 'language', 'stage', 'qaPassed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelId', 'topic', 'format', 'language', 'stage', 'hook', 'script', 'storyboardJson', 'factCheckNotes', 'seoTitle', 'seoDescription', 'seoTags', 'seoHashtags', 'chaptersText', 'pinnedComment', 'thumbnailText', 'abTitleVariants', 'localMp4Path', 'localThumbnailPath', 'youtubeVideoId', 'visibility', 'scheduledPublishAt', 'qaPassed', 'copyrightRiskNotes', 'costUsd', 'errorMessage', 'createdAt', 'updatedAt']) &&
+                         isValidVideoProductionJob(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(productionId) &&
+                         incoming().userId == existing().userId &&
+                         isValidVideoProductionJob(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channelId', 'topic', 'format', 'language', 'stage', 'hook', 'script', 'storyboardJson', 'factCheckNotes', 'seoTitle', 'seoDescription', 'seoTags', 'seoHashtags', 'chaptersText', 'pinnedComment', 'thumbnailText', 'abTitleVariants', 'localMp4Path', 'localThumbnailPath', 'youtubeVideoId', 'visibility', 'scheduledPublishAt', 'qaPassed', 'copyrightRiskNotes', 'costUsd', 'errorMessage', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(productionId);
+      }
+
+      match /agent_tasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(taskId) &&
+                         incoming().keys().hasAll(['userId', 'agentRole', 'title', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'agentRole', 'title', 'inputSummary', 'outputSummary', 'status', 'modelUsed', 'providerUsed', 'costUsd', 'durationMs', 'createdAt', 'updatedAt']) &&
+                         isValidAgentTaskRecord(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(taskId) &&
+                         incoming().userId == existing().userId &&
+                         isValidAgentTaskRecord(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['agentRole', 'title', 'inputSummary', 'outputSummary', 'status', 'modelUsed', 'providerUsed', 'costUsd', 'durationMs', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /agent_messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'fromAgent', 'toAgent', 'threadId', 'content', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'fromAgent', 'toAgent', 'threadId', 'content', 'decisionType', 'createdAt', 'updatedAt']) &&
+                         isValidAgentMessageRecord(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      match /community_comments/{commentId} {
+        allow get: if isOwner(userId) && isValidId(commentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(commentId) &&
+                         incoming().keys().hasAll(['userId', 'authorName', 'commentText', 'category', 'replyStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelId', 'videoId', 'ytCommentId', 'authorName', 'commentText', 'category', 'suggestedReply', 'suggestedTopic', 'replyStatus', 'createdAt', 'updatedAt']) &&
+                         isValidCommunityCommentItem(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(commentId) &&
+                         incoming().userId == existing().userId &&
+                         isValidCommunityCommentItem(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channelId', 'videoId', 'ytCommentId', 'authorName', 'commentText', 'category', 'suggestedReply', 'suggestedTopic', 'replyStatus', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(commentId);
+      }
+
+      match /discovered_tools/{toolId} {
+        allow get: if isOwner(userId) && isValidId(toolId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(toolId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'sourcePlatform', 'repoUrl', 'securityStatus', 'enabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'sourcePlatform', 'repoUrl', 'license', 'stars', 'hardwareReq', 'securityStatus', 'compatibilityResult', 'technicalReport', 'enabled', 'createdAt', 'updatedAt']) &&
+                         isValidDiscoveredToolItem(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(toolId) &&
+                         incoming().userId == existing().userId &&
+                         isValidDiscoveredToolItem(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sourcePlatform', 'repoUrl', 'license', 'stars', 'hardwareReq', 'securityStatus', 'compatibilityResult', 'technicalReport', 'enabled', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(toolId);
+      }
+
+      match /audit_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(logId) &&
+                         incoming().keys().hasAll(['userId', 'category', 'actor', 'action', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'category', 'actor', 'action', 'details', 'status', 'costUsd', 'createdAt', 'updatedAt']) &&
+                         isValidAuditLogItem(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+    }
+  }
+}

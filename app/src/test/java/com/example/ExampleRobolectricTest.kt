@@ -1,0 +1,327 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AuraLocalDb
+import com.example.data.local.ChannelScheduleEntity
+import com.example.data.local.LocalJobQueueEntity
+import com.example.data.local.ToolUpgradeHistoryEntity
+import com.example.data.model.AgentRole
+import com.example.data.model.UserCompanyProfile
+import com.example.data.remote.ModelProviderClient
+import com.example.core.CryptoVault
+import com.example.media.AuraVideoEngine
+import com.example.media.VoiceAndVideoEngine
+import com.example.ui.AURA_20_SCREENS
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+import com.example.agents.AgencyAgentEngine
+import com.example.agents.AgentOrchestrator
+import com.example.agents.BuildEngineerAgent
+import com.example.data.local.BuildRepairHistoryEntity
+import com.example.data.remote.AuraFirestoreRepository
+import com.example.data.remote.BackendSyncClient
+import com.example.data.remote.GitHubClient
+import com.example.data.remote.GitHubWorkflowRun
+import com.example.data.remote.TrendResearchClient
+import com.example.data.remote.YouTubeApiClient
+import com.google.firebase.firestore.FirebaseFirestore
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @Test
+    fun `app name matches AURA AI`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("AURA AI", appName)
+    }
+
+    @Test
+    fun `all 20 AI agent roles and 20 dashboard screens are uniquely registered`() {
+        assertEquals(20, AgentRole.entries.size)
+        AgentRole.entries.forEach { role ->
+            assertTrue(role.displayName.isNotBlank())
+            assertTrue(role.department.isNotBlank())
+            assertTrue(role.summary.isNotBlank())
+            assertEquals(role, AgentRole.fromRaw(role.name))
+        }
+        assertEquals(AgentRole.CEO_AGENT, AgentRole.fromRaw("UNKNOWN_ROLE"))
+
+        assertEquals(21, AURA_20_SCREENS.size)
+        val uniqueRoutes = AURA_20_SCREENS.map { it.route }.toSet()
+        assertEquals(21, uniqueRoutes.size)
+        assertTrue("github" in uniqueRoutes)
+    }
+
+    @Test
+    fun `room v3 database seeds providers and agency agents catalog with 9 YouTube and 8 Dev specialists`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            AuraLocalDb.seedDefaultProvidersIfNeeded(db)
+            AuraLocalDb.seedAgencyAgentsFromAssets(context, db)
+            val providers = db.providerConfigDao().observeAll().first()
+            assertEquals(10, providers.size)
+
+            val agents = db.agencyAgentDao().observeAll().first()
+            assertEquals(268, agents.size)
+            val ytTeam = agents.filter { it.teamTag == "YOUTUBE_SPECIALIST" }
+            val devTeam = agents.filter { it.teamTag == "DEVELOPMENT" }
+            assertEquals(9, ytTeam.size)
+            assertEquals(8, devTeam.size)
+            assertTrue(ytTeam.all { it.enabled && it.license == "MIT" && it.attribution.contains("msitarzewski/agency-agents") })
+            assertTrue(devTeam.all { it.enabled && it.license == "MIT" })
+            assertNotNull(db.agencyAgentDao().getById("product-trend-researcher"))
+            assertNotNull(db.agencyAgentDao().getById("agents-orchestrator"))
+            assertNotNull(db.agencyAgentDao().getById("testing-reality-checker"))
+
+            val job = LocalJobQueueEntity(
+                jobId = "job_test_01",
+                workflowName = "Video Factory Test",
+                channelId = "ch_test_01",
+                currentStep = 4,
+                totalSteps = 10,
+                status = "RUNNING",
+                idempotencyKey = "idem_test_01",
+                checkpointJson = "{\"topic\":\"AI Systems\"}"
+            )
+            db.localJobQueueDao().upsert(job)
+            val loaded = db.localJobQueueDao().findByIdempotencyKey("idem_test_01")
+            assertNotNull(loaded)
+            assertEquals(4, loaded?.currentStep)
+            assertEquals("RUNNING", loaded?.status)
+            assertNotNull(db.localJobQueueDao().getLatestRecoverableJob())
+
+            // Multi-channel independent schedules
+            db.channelScheduleDao().upsert(
+                ChannelScheduleEntity("ch_ai", "AI Empire", enabled = true, videosPerDay = 2, maxDailyBudgetUsd = 8.0)
+            )
+            db.channelScheduleDao().upsert(
+                ChannelScheduleEntity("ch_sci", "Science Lab", enabled = false, videosPerDay = 1, maxDailyBudgetUsd = 3.0)
+            )
+            val aiSched = db.channelScheduleDao().getByChannelId("ch_ai")
+            val sciSched = db.channelScheduleDao().getByChannelId("ch_sci")
+            assertTrue(aiSched?.enabled == true)
+            assertFalse(sciSched?.enabled == true)
+            assertEquals(8.0, aiSched?.maxDailyBudgetUsd ?: 0.0, 0.01)
+
+            // Tool upgrade + rollback audit history
+            db.toolUpgradeHistoryDao().insert(
+                ToolUpgradeHistoryEntity(
+                    upgradeId = "upg_01",
+                    toolName = "Wan-AI/Wan2.2",
+                    platform = "HUGGING_FACE",
+                    previousStateJson = "{\"enabled\":false}",
+                    newStateJson = "{\"enabled\":true}",
+                    sandboxReport = "Apache-2.0 • Cloud adapter only",
+                    status = "APPLIED"
+                )
+            )
+            assertEquals(1, db.toolUpgradeHistoryDao().observeAll().first().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `agency engine enforces shared memory ACLs, tool permissions, version rollback, and markdown security`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            AuraLocalDb.seedAgencyAgentsFromAssets(context, db)
+            val vault = CryptoVault(context)
+            val modelClient = ModelProviderClient(vault, db.providerConfigDao())
+            val researchClient = TrendResearchClient()
+            val ytClient = YouTubeApiClient(vault)
+            val backendClient = BackendSyncClient(vault)
+            val engine = AgencyAgentEngine(context, db, null, modelClient, researchClient, ytClient, backendClient, null)
+
+            // 1. Shared memory ACL test: restricted key readable only by DEV, writable only by OWNER
+            engine.writeSharedMemory(
+                writerAgentId = "OWNER",
+                key = "ci_signing_secret_note",
+                namespace = "dev_ci",
+                value = "Use Secrets panel only",
+                readRolesCsv = "DEVELOPMENT",
+                writeRolesCsv = "OWNER"
+            )
+            val devAgent = db.agencyAgentDao().getById("engineering-devops-automator")!!
+            val ytAgent = db.agencyAgentDao().getById("marketing-tiktok-strategist")!!
+            assertTrue(engine.readSharedMemory(devAgent, "ci_signing_secret_note").isSuccess)
+            assertTrue(engine.readSharedMemory(ytAgent, "ci_signing_secret_note").isFailure)
+            assertTrue(engine.writeSharedMemory(devAgent.agentId, "ci_signing_secret_note", "dev_ci", "tamper").isFailure)
+
+            // 2. Tool permission enforcement
+            assertTrue(engine.validateToolAndExecutionLimit(devAgent, "ci_workflow_inspect").isSuccess)
+            assertTrue(engine.validateToolAndExecutionLimit(ytAgent, "ci_workflow_inspect").isFailure)
+
+            // 3. Version update & rollback
+            val updated = engine.updateAgentConfigAndVersion(
+                agentId = devAgent.agentId,
+                enabled = true,
+                allowedToolsCsv = "ci_workflow_inspect",
+                maxActionsPerRun = 3,
+                maxDailyBudgetUsd = 1.5
+            ).getOrThrow()
+            assertEquals("1.0.1", updated.version)
+            assertEquals(3, updated.maxActionsPerRun)
+            val rolledBack = engine.rollbackAgentVersion(devAgent.agentId).getOrThrow()
+            assertEquals("1.0.0", rolledBack.version)
+            assertEquals(8, rolledBack.maxActionsPerRun)
+
+            // 4. External markdown security evaluator
+            val (safePass, _) = engine.evaluateMarkdownSecurity("# Clean MIT Agent\nUse Gemini REST API.", "MIT")
+            assertTrue(safePass)
+            val (blockedDcl, reportDcl) = engine.evaluateMarkdownSecurity("Load DexClassLoader('/tmp/x.dex')", "MIT")
+            assertFalse(blockedDcl)
+            assertTrue(reportDcl.contains("BLOCKED"))
+            val (blockedLicense, _) = engine.evaluateMarkdownSecurity("# Clean Agent", "PROPRIETARY")
+            assertFalse(blockedLicense)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `unified aura video engine isolates output directories per channel`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val engine = AuraVideoEngine(
+                context = context,
+                legacyEngine = VoiceAndVideoEngine(context),
+                modelClient = ModelProviderClient(CryptoVault(context), db.providerConfigDao())
+            )
+            val dirA = engine.resolveChannelJobDir("channel_alpha", "job1")
+            val dirB = engine.resolveChannelJobDir("channel_beta", "job1")
+            assertNotEquals(dirA.absolutePath, dirB.absolutePath)
+            assertTrue(dirA.exists() && dirB.exists())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `company profile defaults enforce safe publishing and budget guardrails`() {
+        val defaults = UserCompanyProfile()
+        assertFalse(defaults.automationEnabled)
+        assertFalse(defaults.emergencyStopActive)
+        assertEquals("APPROVAL_REQUIRED", defaults.publishingMode)
+        assertTrue(defaults.dailyBudgetUsd > 0.0)
+        assertTrue(defaults.dailyVideoLimit > 0)
+    }
+
+    @Test
+    fun `module 19 github secret scanner, build engineer diagnosis, retry cap, and apk verification work reliably`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val vault = CryptoVault(context)
+            val gh = GitHubClient(context, vault)
+            val modelClient = ModelProviderClient(vault, db.providerConfigDao())
+            val backendClient = BackendSyncClient(vault)
+            val engineer = BuildEngineerAgent(db, null, gh, modelClient, backendClient)
+
+            // 1. Secret scanner blocks credentials & clean workflows pass
+            val cleanScan = gh.scanFilesForSecrets(gh.buildWorkflowSyncBundle())
+            assertTrue(cleanScan.clean)
+            val leakyScan = gh.scanFilesForSecrets(
+                mapOf(
+                    ".env" to "GEMINI_API_KEY=AIzaSy1234567890123456789012345",
+                    "app/my-upload-key.jks" to "binary",
+                    "Main.kt" to "val token = \"ghp_12345678901234567890123456\""
+                )
+            )
+            assertFalse(leakyScan.clean)
+            assertTrue(leakyScan.violations.size >= 3)
+
+            // 2. Build Engineer classification & retry cap enforcement
+            val (catKt, _) = engineer.classifyBuildLogError("e: file:///app/Main.kt:12:5 Unresolved reference: Foo")
+            assertEquals("KOTLIN_COMPILE", catKt)
+            val (catSign, _) = engineer.classifyBuildLogError("ERROR: Missing ANDROID_KEYSTORE_BASE64")
+            assertEquals("SIGNING_ERROR", catSign)
+
+            val fakeRun = GitHubWorkflowRun(
+                runId = 9001L,
+                runNumber = 42,
+                name = "Build Android Debug APK",
+                workflowPath = ".github/workflows/build-apk.yml",
+                branch = "main",
+                headSha = "abc1234567890",
+                status = "completed",
+                conclusion = "failure",
+                htmlUrl = "https://github.com/owner/repo/actions/runs/9001",
+                createdAt = "2026-11-29T10:00:00Z"
+            )
+            repeat(BuildEngineerAgent.MAX_AUTO_RETRIES) { i ->
+                db.buildRepairHistoryDao().upsert(
+                    BuildRepairHistoryEntity(
+                        recordId = "r_$i",
+                        repoFullName = "owner/repo",
+                        workflowRunId = 9001L,
+                        runNumber = 42,
+                        branch = "main",
+                        commitSha = "abc1234567890",
+                        errorCategory = "KOTLIN_COMPILE",
+                        diagnosis = "Retry #$i",
+                        proposedFixSummary = "Patch",
+                        repairAttemptCount = i + 1,
+                        status = "RETRIED"
+                    )
+                )
+            }
+            val blockedRetry = engineer.retryBuildWithLimitGuard("owner/repo", fakeRun)
+            assertTrue(blockedRetry.isFailure)
+            assertTrue(blockedRetry.exceptionOrNull()?.message?.contains("limit") == true)
+
+            // 3. APK structure & SHA-256 verification
+            val rng = kotlin.random.Random(42)
+            val sampleApk = File(context.cacheDir, "test_sample.apk")
+            ZipOutputStream(FileOutputStream(sampleApk)).use { zos ->
+                zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+                zos.write(rng.nextBytes(2048))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("classes.dex"))
+                zos.write(rng.nextBytes(2048))
+                zos.closeEntry()
+            }
+            val verified = gh.verifyLocalApkFile(sampleApk)
+            assertTrue(verified.hasAndroidManifest && verified.hasDexClasses)
+            assertEquals(64, verified.sha256.length)
+            assertTrue(verified.sizeBytes >= 1024L)
+            val mismatchFailure = runCatching {
+                gh.verifyLocalApkFile(sampleApk, expectedSha256 = "0".repeat(64))
+            }
+            assertTrue(mismatchFailure.isFailure)
+            sampleApk.delete()
+        } finally {
+            db.close()
+        }
+    }
+}
+

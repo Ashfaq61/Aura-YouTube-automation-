@@ -1,0 +1,6 @@
+{
+  "name": "AURA AI",
+  "description": "Autonomous YouTube channel creation, AI video production, SEO optimization, publishing, and growth engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
