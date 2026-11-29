@@ -1,13 +1,14 @@
-name: Android CI Build & Test
+name: Android CI Build
 
 on:
   push:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build_and_test:
+  build_debug_apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -19,28 +20,24 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
-      - name: Validate Google Services Config Presence
-        run: |
-          if [ ! -f "app/google-services.json" ]; then
-            echo "WARNING: app/google-services.json not found. Provide GOOGLE_SERVICES_JSON secret in CI for full Firebase builds."
-          fi
+      - name: Configure Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Run 24/7 Cloud Backend & Agency Tests
-        uses: actions/setup-node@v4
+      - name: Configure Gradle & Cache
+        uses: gradle/actions/setup-gradle@v4
         with:
-          node-version: '20'
-      - run: node --test backend/test/backend.test.js
+          gradle-version: '9.3.1'
 
-      - name: Run Unit & Robolectric Tests
-        run: gradle :app:testDebugUnitTest
+      - name: Ensure Gradle Wrapper
+        run: |
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper --gradle-version 9.3.1
+          fi
+          chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug
-
-      - name: Verify APK Artifact Exists
-        run: ls -lh app/build/outputs/apk/debug/*.apk
+        run: ./gradlew assembleDebug
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

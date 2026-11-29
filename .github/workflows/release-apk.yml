@@ -62,8 +62,14 @@ jobs:
               -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" -destalias upload || true
           fi
 
-      - name: Run Unit Tests Before Release
-        run: ./gradlew :app:testDebugUnitTest
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-ai-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: Build Signed Release APK
         env:

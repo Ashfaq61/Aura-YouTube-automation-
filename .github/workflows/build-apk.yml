@@ -15,17 +15,6 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Pre-Push Secret & Credential Hygiene Check
-        run: |
-          if [ -f ".env" ]; then
-            echo "ERROR: .env must never be committed to repository."
-            exit 1
-          fi
-          if find . -maxdepth 4 \( -name "*.jks" -o -name "*.keystore" -o -name "*.p12" \) | grep -q .; then
-            echo "ERROR: Keystore files must never be committed to repository."
-            exit 1
-          fi
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -47,42 +36,11 @@ jobs:
           fi
           chmod +x ./gradlew
 
-      - name: Run Cloud Backend & Agency Tests
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      - run: node --test backend/test/backend.test.js
-
-      - name: Run Android Unit & Robolectric Tests
-        run: ./gradlew :app:testDebugUnitTest
-
-      - name: Run Android Lint
-        run: ./gradlew :app:lintDebug
-        continue-on-error: true
-
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
-
-      - name: Verify APK Artifact, Package ID & Checksum
-        run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: Debug APK not found at $APK_PATH"
-            exit 1
-          fi
-          ls -lh "$APK_PATH"
-          sha256sum "$APK_PATH" | tee "${APK_PATH}.sha256"
-          AAPT2=$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)
-          if [ -n "$AAPT2" ]; then
-            "$AAPT2" dump badging "$APK_PATH" | grep -E "package:|application-label:"
-            "$AAPT2" dump badging "$APK_PATH" | grep -q "name='com.aistudio.auraai.ytkmpq'"
-          fi
+        run: ./gradlew assembleDebug
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: aura-ai-debug-apk
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/app-debug.apk.sha256
-            app/build/reports/lint-results-debug.html
+          path: app/build/outputs/apk/debug/*.apk

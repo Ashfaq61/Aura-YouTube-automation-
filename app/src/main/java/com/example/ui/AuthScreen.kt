@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -78,19 +79,21 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+    if (currentUser != null) {
         onAuthSuccess()
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    val webClientId = if (id != 0) context.getString(id) else ""
+    if (webClientId.isEmpty()) {
+        Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show()
         onUnauthenticated()
         return
     }
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
+        .setServerClientId(webClientId)
         .setAutoSelectEnabled(true)
         .build()
     val request = GetCredentialRequest.Builder()
@@ -120,13 +123,14 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+    val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    val webClientId = if (id != 0) context.getString(id) else ""
+    if (webClientId.isEmpty()) {
+        Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show()
+        onAuthError("Google Sign-In not configured")
         return
     }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
