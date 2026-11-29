@@ -57,6 +57,8 @@ import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.VerifiedApkResult
 import com.example.data.remote.YouTubeApiClient
 import com.example.media.VoiceAndVideoEngine
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -242,16 +244,23 @@ class AuraViewModel(
 
     init {
         viewModelScope.launch {
-            AuraLocalDb.seedDefaultProvidersIfNeeded(localDb)
-            AuraLocalDb.seedAgencyAgentsFromAssets(app, localDb)
-            firestore.ensureCompanyProfileInitialized()
-            if (backendClient.isConfigured()) {
-                _backendHealth.value = backendClient.checkHealth()
-                _backendJobs.value = backendClient.fetchJobs().getOrDefault(emptyList())
-            }
-            if (gitHubClient.isConnected()) {
-                gitHubClient.authenticateUser().onSuccess { _gitHubAccount.value = it }
-            }
+            runCatching { AuraLocalDb.seedDefaultProvidersIfNeeded(localDb) }
+                .onFailure { Log.w(TAG, "Provider seeding skipped: ${it.message}") }
+            runCatching { AuraLocalDb.seedAgencyAgentsFromAssets(app, localDb) }
+                .onFailure { Log.w(TAG, "Agency catalog seeding skipped: ${it.message}") }
+            runCatching { firestore.ensureCompanyProfileInitialized() }
+                .onFailure { Log.w(TAG, "Firestore profile init skipped: ${it.message}") }
+            runCatching {
+                if (backendClient.isConfigured()) {
+                    _backendHealth.value = backendClient.checkHealth()
+                    _backendJobs.value = backendClient.fetchJobs().getOrDefault(emptyList())
+                }
+            }.onFailure { Log.w(TAG, "Backend check skipped: ${it.message}") }
+            runCatching {
+                if (gitHubClient.isConnected()) {
+                    gitHubClient.authenticateUser().onSuccess { _gitHubAccount.value = it }
+                }
+            }.onFailure { Log.w(TAG, "GitHub pre-check skipped: ${it.message}") }
         }
     }
 
@@ -1213,9 +1222,17 @@ class AuraViewModel(
 
         fun provideFactory(app: Application, currentUserId: String): ViewModelProvider.Factory = viewModelFactory {
             initializer {
-                val dbId = app.getString(R.string.firestore_database_id)
-                val firestoreDb = FirebaseFirestore.getInstance(dbId)
-                val firestoreRepo = AuraFirestoreRepository(firestoreDb)
+                val firebaseReady = com.example.AuraApplication.isFirebaseConfigured(app)
+                val firestoreDb = if (firebaseReady) {
+                    runCatching {
+                        val dbId = app.getString(R.string.firestore_database_id)
+                        FirebaseFirestore.getInstance(dbId)
+                    }.getOrNull()
+                } else null
+                val firebaseAuth = if (firebaseReady) {
+                    runCatching { Firebase.auth }.getOrNull()
+                } else null
+                val firestoreRepo = AuraFirestoreRepository(firestoreDb, firebaseAuth)
                 val localDb = AuraLocalDb.getInstance(app)
                 val vault = CryptoVault(app)
                 val modelClient = ModelProviderClient(vault, localDb.providerConfigDao())

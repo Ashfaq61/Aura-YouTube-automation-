@@ -58,43 +58,47 @@ class VoiceAndVideoEngine(private val context: Context) {
         outputWavFile.parentFile?.mkdirs()
         suspendCancellableCoroutine { cont ->
             var ttsRef: TextToSpeech? = null
-            ttsRef = TextToSpeech(context.applicationContext) { status ->
-                val engine = ttsRef
-                if (status != TextToSpeech.SUCCESS || engine == null) {
-                    if (cont.isActive) cont.resume(Result.failure(IllegalStateException("Android TTS engine failed to initialize ($status)")))
-                    return@TextToSpeech
-                }
-                val locale = when {
-                    languageLabel.contains("Urdu", ignoreCase = true) && !languageLabel.contains("Roman", ignoreCase = true) -> Locale("ur", "PK")
-                    languageLabel.contains("Hindi", ignoreCase = true) -> Locale("hi", "IN")
-                    else -> Locale.US
-                }
-                engine.language = locale
-                val utteranceId = UUID.randomUUID().toString()
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) {
-                        engine.shutdown()
-                        if (cont.isActive) {
-                            if (outputWavFile.exists() && outputWavFile.length() > 44L) {
-                                cont.resume(Result.success(outputWavFile))
-                            } else {
-                                cont.resume(Result.failure(IllegalStateException("TTS generated empty audio file")))
+            try {
+                ttsRef = TextToSpeech(context.applicationContext) { status ->
+                    val engine = ttsRef
+                    if (status != TextToSpeech.SUCCESS || engine == null) {
+                        if (cont.isActive) cont.resume(Result.failure(IllegalStateException("Android TTS engine failed to initialize ($status)")))
+                        return@TextToSpeech
+                    }
+                    val locale = when {
+                        languageLabel.contains("Urdu", ignoreCase = true) && !languageLabel.contains("Roman", ignoreCase = true) -> Locale("ur", "PK")
+                        languageLabel.contains("Hindi", ignoreCase = true) -> Locale("hi", "IN")
+                        else -> Locale.US
+                    }
+                    engine.language = locale
+                    val utteranceId = UUID.randomUUID().toString()
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) {
+                            engine.shutdown()
+                            if (cont.isActive) {
+                                if (outputWavFile.exists() && outputWavFile.length() > 44L) {
+                                    cont.resume(Result.success(outputWavFile))
+                                } else {
+                                    cont.resume(Result.failure(IllegalStateException("TTS generated empty audio file")))
+                                }
                             }
                         }
-                    }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            engine.shutdown()
+                            if (cont.isActive) cont.resume(Result.failure(IllegalStateException("TTS synthesis error")))
+                        }
+                    })
+                    val res = engine.synthesizeToFile(text.take(3500), Bundle(), outputWavFile, utteranceId)
+                    if (res != TextToSpeech.SUCCESS) {
                         engine.shutdown()
-                        if (cont.isActive) cont.resume(Result.failure(IllegalStateException("TTS synthesis error")))
+                        if (cont.isActive) cont.resume(Result.failure(IllegalStateException("TTS synthesizeToFile rejected ($res)")))
                     }
-                })
-                val res = engine.synthesizeToFile(text.take(3500), Bundle(), outputWavFile, utteranceId)
-                if (res != TextToSpeech.SUCCESS) {
-                    engine.shutdown()
-                    if (cont.isActive) cont.resume(Result.failure(IllegalStateException("TTS synthesizeToFile rejected ($res)")))
                 }
+            } catch (e: Throwable) {
+                if (cont.isActive) cont.resume(Result.failure(IllegalStateException("Android TTS unavailable: ${e.message}")))
             }
             cont.invokeOnCancellation {
                 try {

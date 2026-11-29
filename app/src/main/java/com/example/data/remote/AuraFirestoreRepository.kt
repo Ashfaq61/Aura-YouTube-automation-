@@ -13,6 +13,7 @@ import com.example.data.model.TrendOpportunity
 import com.example.data.model.UserCompanyProfile
 import com.example.data.model.VideoProductionJob
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -30,21 +31,32 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class AuraFirestoreRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = null
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        db = if (runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)) {
+            runCatching {
+                FirebaseFirestore.getInstance(
+                    context.applicationContext.getString(R.string.firestore_database_id)
+                )
+            }.getOrNull()
+        } else null,
+        auth = if (runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)) {
+            runCatching { Firebase.auth }.getOrNull()
+        } else null
     )
 
+    private fun requireDb(): FirebaseFirestore {
+        return db ?: throw IllegalStateException("Cloud Firestore is not configured in this build.")
+    }
+
     private fun requireUserId(): String {
-        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        return auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
-    private fun userDoc(uid: String) = db.collection("users").document(uid)
+    private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
 
     private fun <T> observeUserSubcollection(
         subcollection: String,
@@ -52,6 +64,10 @@ class AuraFirestoreRepository(
         orderByField: String = "createdAt",
         limitCount: Long = 100
     ): Flow<List<T>> = flow {
+        if (db == null || auth?.currentUser == null) {
+            emit(emptyList())
+            return@flow
+        }
         val uid = requireUserId()
         val path = "users/$uid/$subcollection"
         emitAll(
@@ -77,6 +93,10 @@ class AuraFirestoreRepository(
     }
 
     fun observeCompanyProfile(): Flow<UserCompanyProfile?> = flow {
+        if (db == null || auth?.currentUser == null) {
+            emit(null)
+            return@flow
+        }
         val uid = requireUserId()
         val path = "users/$uid"
         emitAll(
@@ -128,7 +148,8 @@ class AuraFirestoreRepository(
         observeUserSubcollection("audit_logs", AuditLogItem::class.java, limitCount = 150)
 
     suspend fun ensureCompanyProfileInitialized(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Unauthenticated"))
+        if (db == null) return Result.failure(IllegalStateException("Cloud Firestore is not configured"))
+        val uid = auth?.currentUser?.uid ?: return Result.failure(IllegalStateException("Unauthenticated"))
         val path = "users/$uid"
         return try {
             val snap = userDoc(uid).get().await()

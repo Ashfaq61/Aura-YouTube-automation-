@@ -348,7 +348,9 @@ fun SystemDiagnosticsScreen(viewModel: AuraViewModel) {
 fun SecurityAndPermissionsScreen(viewModel: AuraViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
     val profileState by viewModel.companyProfileState.collectAsStateWithLifecycle()
     val profile = (profileState as? UiState.Success)?.data
 

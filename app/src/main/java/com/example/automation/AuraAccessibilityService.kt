@@ -250,17 +250,21 @@ class AuraAccessibilityService : AccessibilityService() {
     }
 
     private fun postPersistentIndicator(title: String, body: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel("aura_automation_channel", "AURA Screen Automation", NotificationManager.IMPORTANCE_LOW)
-            nm.createNotificationChannel(ch)
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel("aura_automation_channel", "AURA Screen Automation", NotificationManager.IMPORTANCE_LOW)
+                nm.createNotificationChannel(ch)
+            }
+            val notif = NotificationCompat.Builder(this, "aura_automation_channel")
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setOngoing(false)
+                .build()
+            nm.notify(9401, notif)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
         }
-        val notif = NotificationCompat.Builder(this, "aura_automation_channel")
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setOngoing(false)
-            .build()
-        nm.notify(9401, notif)
     }
 }

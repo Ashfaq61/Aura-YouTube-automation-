@@ -32,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.AuraApplication
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -72,30 +74,46 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+private fun lookupWebClientId(context: Context): String {
+    return try {
+        val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (id != 0) context.getString(id) else ""
+    } catch (_: Exception) {
+        ""
+    }
+}
+
 fun attemptAutoSignIn(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    if (!AuraApplication.isFirebaseConfigured(context)) {
+        onUnauthenticated()
+        return
+    }
     val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
     if (currentUser != null) {
         onAuthSuccess()
         return
     }
-    val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    val webClientId = if (id != 0) context.getString(id) else ""
-    if (webClientId.isEmpty()) {
-        Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show()
+    val webClientId = lookupWebClientId(context)
+    if (webClientId.isEmpty() || credentialManager == null) {
         onUnauthenticated()
         return
     }
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(webClientId)
-        .setAutoSelectEnabled(true)
-        .build()
+    val googleIdOption = try {
+        GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(true)
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(true)
+            .build()
+    } catch (_: Exception) {
+        onUnauthenticated()
+        return
+    }
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(googleIdOption)
         .build()
@@ -109,7 +127,7 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             onUnauthenticated()
         }
     }
@@ -117,17 +135,21 @@ fun attemptAutoSignIn(
 
 fun onGoogleSignInClicked(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    val webClientId = if (id != 0) context.getString(id) else ""
+    val webClientId = lookupWebClientId(context)
     if (webClientId.isEmpty()) {
-        Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show()
+        runCatching { Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show() }
         onAuthError("Google Sign-In not configured")
+        return
+    }
+    if (!AuraApplication.isFirebaseConfigured(context) || credentialManager == null) {
+        runCatching { Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show() }
+        onAuthError("Firebase is not configured in this build.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
@@ -136,7 +158,8 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context as Activity, request).credential
+            val activity = context as? Activity ?: throw IllegalStateException("Activity context required for sign-in")
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -147,7 +170,7 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Sign in failed")
         }
@@ -155,18 +178,18 @@ fun onGoogleSignInClicked(
 }
 
 fun signOutUser(
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
+                credentialManager?.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Throwable) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }
@@ -174,21 +197,36 @@ fun signOutUser(
 }
 
 @Composable
-fun AuthScreen(onAuthSuccess: () -> Unit) {
+fun AuthScreen(
+    onAuthSuccess: () -> Unit,
+    onContinueWithoutSignIn: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
+    val isFirebaseReady = remember(context) { AuraApplication.isFirebaseConfigured(context) }
+    val webClientId = remember(context) { lookupWebClientId(context) }
+    val googleSignInAvailable = isFirebaseReady && webClientId.isNotEmpty() && credentialManager != null
+
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
+    LaunchedEffect(googleSignInAvailable) {
+        if (!googleSignInAvailable) {
+            runCatching {
+                Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = onAuthSuccess,
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     Box(
@@ -268,12 +306,16 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "Owner Command Authorization",
+                        text = if (googleSignInAvailable) "Owner Command Authorization" else "Sign-In Not Configured",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Sign in with Google to isolate your channels, 20-agent network, encrypted API vault, production pipeline, and spending guardrails.",
+                        text = if (googleSignInAvailable) {
+                            "Sign in with Google to isolate your channels, 20-agent network, encrypted API vault, production pipeline, and spending guardrails."
+                        } else {
+                            "Firebase / Google Sign-In is not configured in this build (google-services.json not present). You can continue directly into local studio mode."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -327,7 +369,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                 }
                             )
                         },
-                        enabled = !isLoading,
+                        enabled = !isLoading && googleSignInAvailable,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -345,9 +387,25 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                             )
                         } else {
                             Text(
-                                text = "Sign in with Google",
+                                text = if (googleSignInAvailable) "Sign in with Google" else "Google Sign-In Unavailable",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!googleSignInAvailable && onContinueWithoutSignIn != null) {
+                        OutlinedButton(
+                            onClick = onContinueWithoutSignIn,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("skip_sign_in_button")
+                        ) {
+                            Text(
+                                text = "Skip & Continue to Studio",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }

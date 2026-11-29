@@ -189,29 +189,53 @@ fun AuraAppRoot(
     oauthUri: Uri?,
     onConsumeOAuthUri: () -> Unit
 ) {
-    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    val firebaseAvailable = remember(context) {
+        com.example.AuraApplication.isFirebaseConfigured(context)
+    }
+    var currentUser by remember {
+        mutableStateOf<FirebaseUser?>(
+            if (firebaseAvailable) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        )
+    }
+    var skipSignIn by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseAvailable) {
+        if (!firebaseAvailable) {
+            onDispose { }
+        } else {
+            val authInstance = runCatching { Firebase.auth }.getOrNull()
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            runCatching { authInstance?.addAuthStateListener(listener) }
+            onDispose {
+                runCatching { authInstance?.removeAuthStateListener(listener) }
+            }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val activeUser = currentUser
-    if (activeUser == null) {
-        AuthScreen(onAuthSuccess = {
-            currentUser = Firebase.auth.currentUser
-        })
+    if (activeUser == null && !skipSignIn) {
+        AuthScreen(
+            onAuthSuccess = {
+                currentUser = if (com.example.AuraApplication.isFirebaseConfigured(context)) {
+                    runCatching { Firebase.auth.currentUser }.getOrNull()
+                } else null
+            },
+            onContinueWithoutSignIn = {
+                skipSignIn = true
+            }
+        )
     } else {
-        val app = LocalContext.current.applicationContext as Application
+        val activeUid = activeUser?.uid ?: "local_owner"
+        val app = context.applicationContext as Application
         val viewModel: AuraViewModel = viewModel(
-            key = activeUser.uid,
-            factory = AuraViewModel.provideFactory(app, activeUser.uid)
+            key = activeUid,
+            factory = AuraViewModel.provideFactory(app, activeUid)
         )
 
-        LaunchedEffect(oauthUri, activeUser.uid) {
+        LaunchedEffect(oauthUri, activeUid) {
             if (oauthUri != null) {
                 viewModel.handleOAuthRedirect(oauthUri)
                 onConsumeOAuthUri()
