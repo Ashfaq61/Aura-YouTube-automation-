@@ -785,8 +785,19 @@ class ModelProviderClient(
             }
             "youtube_oauth" -> {
                 val hasToken = vault.hasSecret("youtube_access_token")
-                val status = if (hasToken) "CONNECTED" else "UNCHECKED"
-                ProviderCheckResult(provider.providerId, status, 0L, listOf("youtube-data-v3", "youtube-analytics-v2"), if (hasToken) "YouTube OAuth session active" else "Connect Google OAuth in Channel Manager")
+                val hasKey = vault.hasSecret("youtube_data_api_key")
+                val status = when {
+                    hasToken -> "CONNECTED"
+                    hasKey -> "API_KEY_READY"
+                    else -> "UNCHECKED"
+                }
+                val msg = when {
+                    hasToken && hasKey -> "YouTube OAuth session active & API Key configured"
+                    hasToken -> "YouTube OAuth session active (Uploads & Private APIs ready)"
+                    hasKey -> "YouTube Data API Key configured (Public read-only endpoints ready)"
+                    else -> "Configure YouTube Data API Key or Connect Google OAuth"
+                }
+                ProviderCheckResult(provider.providerId, status, 0L, listOf("youtube-data-v3", "youtube-analytics-v2"), msg)
             }
             else -> {
                 val apiKey = vault.getSecret(provider.providerId)

@@ -1,9 +1,15 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
+import androidx.activity.result.IntentSenderRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -77,6 +83,7 @@ import com.example.data.remote.ModelProviderClient
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.VerifiedApkResult
 import com.example.data.remote.YouTubeApiClient
+import com.example.data.remote.YouTubeAuthStateSnapshot
 import com.example.enterprise.EnterpriseOperationsEngine
 import com.example.media.AuraVideoEngine
 import com.example.media.DriveToYouTubeFactory
@@ -84,6 +91,9 @@ import com.example.media.VoiceAndVideoEngine
 import com.example.skills.AuraSkillOsEngine
 import com.example.skills.DiscoveredSkillCandidate
 import com.example.skills.SecurityAuditFinding
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -98,6 +108,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -273,6 +284,9 @@ class AuraViewModel(
 
     private val _generatedBrandImage = MutableStateFlow<Bitmap?>(null)
     val generatedBrandImage: StateFlow<Bitmap?> = _generatedBrandImage.asStateFlow()
+
+    private val _youTubeAuthState = MutableStateFlow(youtubeClient.getAuthStateSnapshot())
+    val youTubeAuthState: StateFlow<YouTubeAuthStateSnapshot> = _youTubeAuthState.asStateFlow()
 
     // Modules 26-45 Skill OS StateFlows
     val skillsCatalog: StateFlow<List<SkillEntity>> =
@@ -452,47 +466,173 @@ class AuraViewModel(
             return
         }
         launchTask("YouTube OAuth") {
-            val res = youtubeClient.handleOAuthRedirectUri(uri)
+            val res = youtubeClient.ensureValidAccessToken()
             if (res.isSuccess) {
-                val ytChannel = youtubeClient.fetchMyChannel()
-                if (ytChannel.isSuccess) {
-                    val snap = ytChannel.getOrThrow()
-                    firestore.saveChannel(
-                        ManagedChannel(
-                            channelTitle = snap.title,
-                            niche = "Connected YouTube Channel",
-                            description = snap.description,
-                            youtubeChannelId = snap.channelId,
-                            connectionStatus = "CONNECTED",
-                            subscriberCount = snap.subscriberCount,
-                            viewCount = snap.viewCount,
-                            videoCount = snap.videoCount,
-                            setupStepsCompleted = listOf("OAUTH_CONNECTED", "CHANNEL_SYNCED")
-                        )
-                    )
-                    firestore.appendAuditLog("YOUTUBE", "YOUTUBE_OAUTH", "Connected YouTube channel ${snap.title}", "ID: ${snap.channelId}", "SUCCESS")
-                    _statusBanner.value = "Connected YouTube channel: ${snap.title}"
-                } else {
-                    _statusBanner.value = "OAuth connected, channel lookup: ${ytChannel.exceptionOrNull()?.message}"
-                }
+                syncConnectedYouTubeChannel()
             } else {
-                _statusBanner.value = "OAuth failed: ${res.exceptionOrNull()?.message}"
+                _statusBanner.value = "YouTube token status: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun refreshYouTubeAuthState() {
+        _youTubeAuthState.value = youtubeClient.getAuthStateSnapshot()
+    }
+
+    fun saveYouTubeApiKey(apiKey: String) {
+        youtubeClient.setApiKey(apiKey)
+        refreshYouTubeAuthState()
+        launchTask("Save YouTube API Key") {
+            firestore.appendAuditLog("YOUTUBE", "API_KEY", "Configured YouTube Data API Key", "Length: ${apiKey.length}", "SUCCESS")
+            _statusBanner.value = "YouTube Data API Key securely saved in Keystore."
+        }
+    }
+
+    fun saveGoogleWebClientId(clientId: String) {
+        youtubeClient.setGoogleWebClientId(clientId)
+        refreshYouTubeAuthState()
+        launchTask("Save Web Client ID") {
+            firestore.appendAuditLog("YOUTUBE", "OAUTH_CONFIG", "Configured Google Web Client ID", "ID: ${clientId.take(12)}...", "SUCCESS")
+            _statusBanner.value = "Google Web Client ID saved in Keystore as googleWebClientId."
+        }
+    }
+
+    fun testYouTubeApiKey(regionCode: String = "US") {
+        launchTask("Test YouTube API Key") {
+            _statusBanner.value = "Probing public YouTube Data API v3 with API Key..."
+            val res = youtubeClient.fetchTrendingVideosPublic(regionCode)
+            if (res.isSuccess) {
+                val count = res.getOrThrow().size
+                firestore.appendAuditLog("YOUTUBE", "API_KEY_PROBE", "Verified public read-only endpoint with API Key", "Fetched $count trending signals", "SUCCESS")
+                _statusBanner.value = "YouTube Data API Key verified! Fetched $count trending items (Public Read-Only)."
+            } else {
+                val err = res.exceptionOrNull()?.message ?: "API Key probe failed"
+                _statusBanner.value = "YouTube API Key test failed: $err"
+            }
+        }
+    }
+
+    fun startYouTubeAccountAuthorization(
+        activity: Activity,
+        onIntentSenderReady: (IntentSenderRequest) -> Unit
+    ) {
+        val webClientId = youtubeClient.getGoogleWebClientId().ifBlank {
+            FirebaseDiagnostics.lookupWebClientId(activity)
+        }
+        if (webClientId.isBlank()) {
+            _statusBanner.value = "Enter your Google Web Application OAuth Client ID first."
+            return
+        }
+
+        launchTask("Connect YouTube Account") {
+            _statusBanner.value = "Selecting Google Account via Credential Manager..."
+            try {
+                // Step 1: Account selection via Credential Manager (GetGoogleIdOption + setServerClientId)
+                val credentialManager = CredentialManager.create(activity)
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(webClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val credRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+
+                var userEmail = ""
+                try {
+                    val credResult = credentialManager.getCredential(activity, credRequest)
+                    val cred = credResult.credential
+                    if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                        val idTokenCred = GoogleIdTokenCredential.createFrom(cred.data)
+                        userEmail = idTokenCred.id
+                        youtubeClient.saveSelectedUserEmail(userEmail)
+                        Log.d(TAG, "Selected account for YouTube: $userEmail")
+                    }
+                } catch (e: Exception) {
+                    Log.i(TAG, "CredentialManager selection skipped/cancelled: ${e.message}, proceeding to Identity auth")
+                }
+
+                // Step 2: Google Identity Services AuthorizationClient with verified YouTube scopes
+                _statusBanner.value = "Requesting YouTube scope authorization (upload, force-ssl, analytics)..."
+                val authClient = Identity.getAuthorizationClient(activity)
+                val authRequest = youtubeClient.buildAuthorizationRequest(webClientId, userEmail)
+                val authResult = authClient.authorize(authRequest).await()
+
+                if (authResult.hasResolution()) {
+                    val pendingIntent = authResult.pendingIntent
+                    if (pendingIntent != null) {
+                        onIntentSenderReady(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+                    } else {
+                        _statusBanner.value = "Google authorization returned resolution without pending intent."
+                    }
+                } else {
+                    youtubeClient.storeAuthorizationResult(authResult, userEmail)
+                    refreshYouTubeAuthState()
+                    syncConnectedYouTubeChannel()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "YouTube OAuth authorization failed", e)
+                _statusBanner.value = "YouTube authorization failed: ${e.localizedMessage ?: e.message}"
+            }
+        }
+    }
+
+    fun handleYouTubeAuthorizationResultIntent(activity: Activity, data: Intent) {
+        launchTask("Finalize YouTube OAuth") {
+            try {
+                val authClient = Identity.getAuthorizationClient(activity)
+                val authResult = authClient.getAuthorizationResultFromIntent(data)
+                youtubeClient.storeAuthorizationResult(authResult)
+                refreshYouTubeAuthState()
+                syncConnectedYouTubeChannel()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to parse authorization result intent", e)
+                _statusBanner.value = "YouTube authorization failed: ${e.localizedMessage ?: e.message}"
+            }
+        }
+    }
+
+    fun syncConnectedYouTubeChannel() {
+        launchTask("Sync YouTube Channel") {
+            val ytChannel = youtubeClient.fetchMyChannel()
+            if (ytChannel.isSuccess) {
+                val snap = ytChannel.getOrThrow()
+                firestore.saveChannel(
+                    ManagedChannel(
+                        channelTitle = snap.title,
+                        niche = "Connected YouTube Channel",
+                        description = snap.description,
+                        youtubeChannelId = snap.channelId,
+                        connectionStatus = "CONNECTED",
+                        subscriberCount = snap.subscriberCount,
+                        viewCount = snap.viewCount,
+                        videoCount = snap.videoCount,
+                        setupStepsCompleted = listOf("OAUTH_CONNECTED", "CHANNEL_SYNCED")
+                    )
+                )
+                refreshYouTubeAuthState()
+                firestore.appendAuditLog("YOUTUBE", "YOUTUBE_OAUTH", "Connected YouTube channel ${snap.title}", "ID: ${snap.channelId}", "SUCCESS")
+                _statusBanner.value = "Connected YouTube channel: ${snap.title} (${snap.subscriberCount} subscribers)"
+            } else {
+                refreshYouTubeAuthState()
+                _statusBanner.value = "YouTube authorized, channel lookup: ${ytChannel.exceptionOrNull()?.message}"
             }
         }
     }
 
     fun launchYouTubeOAuth(clientId: String) {
-        val res = youtubeClient.launchOAuthPkceFlow(app, clientId)
-        if (res.isFailure) {
-            _statusBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Unable to launch OAuth"
+        if (clientId.isNotBlank()) {
+            saveGoogleWebClientId(clientId)
         }
+        _statusBanner.value = "Tap 'Connect with Google' to authorize your YouTube channel."
     }
 
     fun disconnectYouTube() {
         youtubeClient.disconnectAccount()
+        refreshYouTubeAuthState()
         launchTask("Disconnect YouTube") {
             firestore.appendAuditLog("YOUTUBE", "USER", "Disconnected YouTube OAuth session", "", "SUCCESS")
-            _statusBanner.value = "YouTube OAuth disconnected."
+            _statusBanner.value = "YouTube OAuth session disconnected."
         }
     }
 
@@ -1042,6 +1182,10 @@ class AuraViewModel(
             }
             if (apiKey.isNotBlank()) {
                 vault.putSecret(providerId, apiKey.trim())
+                if (providerId == "youtube_oauth") {
+                    youtubeClient.setApiKey(apiKey.trim())
+                    refreshYouTubeAuthState()
+                }
             }
             val effectiveEnabled = if (apiKey.isNotBlank()) true else enabled
             localDb.providerConfigDao().updateSettings(providerId, defaultModel.trim(), effectiveEnabled, trimmedUrl, System.currentTimeMillis())
@@ -1053,6 +1197,10 @@ class AuraViewModel(
 
     fun deleteApiKey(providerId: String) {
         vault.deleteSecret(providerId)
+        if (providerId == "youtube_oauth") {
+            youtubeClient.setApiKey("")
+            refreshYouTubeAuthState()
+        }
         launchTask("Delete Key") {
             localDb.providerConfigDao().updateHealth(providerId, "UNCHECKED", 0L, "Key deleted", "", System.currentTimeMillis())
             FirebaseDiagnostics.refresh(app, vault)

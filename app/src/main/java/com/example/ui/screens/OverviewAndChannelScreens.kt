@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -16,16 +19,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,9 +55,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -314,15 +325,27 @@ fun OverviewScreen(
 
 @Composable
 fun ChannelManagerScreen(viewModel: AuraViewModel) {
+    val context = LocalContext.current
+    val activity = context as? Activity
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val schedules by viewModel.channelSchedules.collectAsStateWithLifecycle()
     val brandBitmap by viewModel.generatedBrandImage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val youTubeAuth by viewModel.youTubeAuthState.collectAsStateWithLifecycle()
 
     var nicheInput by remember { mutableStateOf("") }
     var languageInput by remember { mutableStateOf("English") }
-    var oauthClientId by remember { mutableStateOf(viewModel.vault.getSecret("youtube_oauth_client_id").orEmpty()) }
+    var apiKeyInput by remember { mutableStateOf(viewModel.youtubeClient.getApiKey().orEmpty()) }
+    var webClientIdInput by remember { mutableStateOf(viewModel.youtubeClient.getGoogleWebClientId()) }
     var playlistInput by remember { mutableStateOf("") }
+
+    val intentSenderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && activity != null) {
+            viewModel.handleYouTubeAuthorizationResultIntent(activity, result.data!!)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -331,50 +354,209 @@ fun ChannelManagerScreen(viewModel: AuraViewModel) {
     ) {
         item {
             ScreenSectionHeader(
-                title = "Channel Creation & OAuth Manager",
-                subtitle = "Research niches, generate channel branding/artwork, link YouTube Data v3 OAuth, and organize playlists.",
+                title = "Channel Creation & YouTube Engine",
+                subtitle = "Configure YouTube Data API Key, Google Web OAuth Client ID, and authorize YouTube uploads via Google Identity.",
                 icon = Icons.Filled.Tv
             )
         }
 
+        // Section 1A: YouTube Data API Key (Public read-only intelligence)
         item {
             StudioCard(highlightColor = MaterialTheme.colorScheme.primary) {
-                Text("1. YouTube Account OAuth 2.0 Connection", style = MaterialTheme.typography.titleMedium)
-                val ytConnected = viewModel.youtubeClient.isConnected()
-                StatusPill(
-                    label = if (ytConnected) "OAUTH CONNECTED" else "NOT CONNECTED",
-                    color = if (ytConnected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("1. YouTube Data API v3 Key", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Public read-only endpoints (Trending videos, competitor stats, video search). No user login required.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StatusPill(
+                        label = if (youTubeAuth.isApiKeyConfigured) "KEY CONFIGURED" else "NOT CONFIGURED",
+                        color = if (youTubeAuth.isApiKeyConfigured) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+                    )
+                }
+
                 OutlinedTextField(
-                    value = oauthClientId,
-                    onValueChange = { oauthClientId = it },
-                    label = { Text("Google OAuth 2.0 Client ID (Android/Web)") },
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("YouTube Data API v3 Key") },
+                    placeholder = { Text("AIzaSy...") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("youtube_oauth_client_id_input")
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().testTag("youtube_api_key_input")
                 )
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { viewModel.launchYouTubeOAuth(oauthClientId) },
+                        onClick = { viewModel.saveYouTubeApiKey(apiKeyInput) },
+                        enabled = !isBusy && apiKeyInput.isNotBlank(),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("save_youtube_api_key_button")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null)
+                        Text(" Save Key")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.testYouTubeApiKey() },
+                        enabled = !isBusy && (apiKeyInput.isNotBlank() || youTubeAuth.isApiKeyConfigured),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("test_youtube_api_key_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                        Text(" Test Public API")
+                    }
+                }
+            }
+        }
+
+        // Section 1B: Web Application OAuth Client ID (stored as googleWebClientId)
+        item {
+            StudioCard(highlightColor = MaterialTheme.colorScheme.secondary) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("2. Google Web OAuth Client ID", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Stored as googleWebClientId in Keystore. Required for Google Credential Manager & Identity Services.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StatusPill(
+                        label = if (youTubeAuth.webClientIdConfigured) "ID SAVED" else "MISSING",
+                        color = if (youTubeAuth.webClientIdConfigured) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
+                    )
+                }
+
+                OutlinedTextField(
+                    value = webClientIdInput,
+                    onValueChange = { webClientIdInput = it },
+                    label = { Text("Web Application OAuth Client ID (*.apps.googleusercontent.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("google_web_client_id_input")
+                )
+
+                Button(
+                    onClick = { viewModel.saveGoogleWebClientId(webClientIdInput) },
+                    enabled = !isBusy && webClientIdInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_google_web_client_id_button")
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null)
+                    Text(" Save Web Client ID")
+                }
+            }
+        }
+
+        // Section 1C: YouTube Account Authorization (Uploads & Private Channel Ops)
+        item {
+            StudioCard(highlightColor = MaterialTheme.colorScheme.tertiary) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("3. YouTube Channel Authorization", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Google Credential Manager + Identity AuthorizationClient for channel uploads & analytics.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StatusPill(
+                        label = when {
+                            youTubeAuth.reauthorizationRequired -> "REAUTHORIZE"
+                            youTubeAuth.isConnected -> "CONNECTED"
+                            else -> "DISCONNECTED"
+                        },
+                        color = when {
+                            youTubeAuth.reauthorizationRequired -> MaterialTheme.colorScheme.error
+                            youTubeAuth.isConnected -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.secondary
+                        }
+                    )
+                }
+
+                if (youTubeAuth.reauthorizationRequired) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Text(
+                            "OAuth token expired or revoked. Please tap Connect with Google below to reauthorize.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+
+                if (youTubeAuth.isConnected && !youTubeAuth.userEmail.isNullOrBlank()) {
+                    Text(
+                        "Authorized Account: ${youTubeAuth.userEmail}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Text(
+                    "Verified OAuth Scopes: youtube.upload • youtube.force-ssl • yt-analytics.readonly",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    "Quota Usage Today: ${youTubeAuth.quotaUsedToday} units (Limit: 10,000 / day)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            if (activity != null) {
+                                viewModel.startYouTubeAccountAuthorization(activity) { intentSenderRequest ->
+                                    intentSenderLauncher.launch(intentSenderRequest)
+                                }
+                            }
+                        },
+                        enabled = !isBusy,
                         modifier = Modifier.weight(1f).height(48.dp).testTag("connect_youtube_oauth_button")
                     ) {
-                        Icon(Icons.Filled.Link, contentDescription = null)
-                        Text("  Connect YouTube")
+                        Icon(Icons.Filled.AccountCircle, contentDescription = null)
+                        Text(if (youTubeAuth.isConnected) " Reauthorize" else " Connect with Google")
                     }
-                    if (ytConnected) {
+                    if (youTubeAuth.isConnected) {
+                        OutlinedButton(
+                            onClick = { viewModel.syncConnectedYouTubeChannel() },
+                            enabled = !isBusy,
+                            modifier = Modifier.height(48.dp).testTag("sync_youtube_channel_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                            Text(" Sync")
+                        }
                         OutlinedButton(
                             onClick = { viewModel.disconnectYouTube() },
-                            modifier = Modifier.height(48.dp)
+                            enabled = !isBusy,
+                            modifier = Modifier.height(48.dp).testTag("disconnect_youtube_button")
                         ) {
                             Icon(Icons.Filled.LinkOff, contentDescription = null)
                             Text(" Disconnect")
                         }
                     }
                 }
-                Text(
-                    text = "If Google requires manual phone verification or channel creation in YouTube Studio, complete that step in your browser first — AURA never bypasses account security.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
