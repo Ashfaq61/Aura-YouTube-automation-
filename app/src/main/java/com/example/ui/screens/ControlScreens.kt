@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -268,6 +269,13 @@ fun SystemDiagnosticsScreen(viewModel: AuraViewModel) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
     val backendJobs by viewModel.backendJobs.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val diag by com.example.core.FirebaseDiagnostics.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        com.example.core.FirebaseDiagnostics.refresh(context, viewModel.vault)
+    }
 
     var backendUrl by remember { mutableStateOf(viewModel.backendClient.getConfiguredUrl().ifBlank { "http://10.0.2.2:8787" }) }
     var backendToken by remember { mutableStateOf("") }
@@ -280,26 +288,18 @@ fun SystemDiagnosticsScreen(viewModel: AuraViewModel) {
         item {
             ScreenSectionHeader(
                 title = "System Diagnostics & 24/7 Cloud Backend",
-                subtitle = "Hardware capabilities, MediaCodec H.264+AAC, 24/7 Cloud Worker sync & persistent Room job crash recovery.",
+                subtitle = "Live Firebase, Google OAuth, Gemini AI, Ollama, API Vault & Network probes with troubleshooting guidance.",
                 icon = Icons.Filled.HealthAndSafety
             )
         }
         item {
-            val diag by com.example.core.FirebaseDiagnostics.state.collectAsStateWithLifecycle()
-            val context = LocalContext.current
-            StudioCard {
-                Text("Device, Firebase & Engine Health", style = MaterialTheme.typography.titleMedium)
-                Text("Package ID: ${diag.packageName.ifBlank { context.packageName }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                Text("FirebaseApp: ${if (diag.firebaseAppInitialized) "INITIALIZED (${diag.firebaseProjectId})" else "NOT INITIALIZED"}", style = MaterialTheme.typography.bodySmall)
-                Text("Firebase App Check: ${diag.appCheckMode} • Firestore DB: ${if (diag.firestoreReady) "READY" else "OFFLINE/LOCAL"}", style = MaterialTheme.typography.bodySmall)
-                Text("Google Auth Client: ${if (diag.webClientIdConfigured) diag.webClientIdPreview else "Missing default_web_client_id"} • Signed In: ${diag.authSignedIn}", style = MaterialTheme.typography.bodySmall)
-                if (diag.lastInitError.isNotBlank()) {
-                    Text("Init Note: ${diag.lastInitError}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                }
-                Text("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MODEL})", style = MaterialTheme.typography.bodySmall)
-                Text("Video Renderer: MediaCodec H.264 + AAC Muxer (On-Device)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-                Text("Providers Healthy: ${providers.count { it.lastStatus in setOf("CONNECTED", "BUILT_IN", "LOCAL_READY") }} / ${providers.size}", style = MaterialTheme.typography.bodySmall)
-            }
+            LiveInfrastructureDiagnosticsPanel(
+                diag = diag,
+                packageName = context.packageName,
+                providers = providers,
+                isBusy = isBusy,
+                onTestAgain = { viewModel.runSystemDiagnostics() }
+            )
         }
         item {
             StudioCard(highlightColor = if (backendHealth.reachable) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary) {

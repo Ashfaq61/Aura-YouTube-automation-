@@ -135,6 +135,7 @@ fun ToolMarketplaceScreen(viewModel: AuraViewModel) {
 fun ApiKeyCenterScreen(viewModel: AuraViewModel) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val diag by com.example.core.FirebaseDiagnostics.state.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -144,9 +145,27 @@ fun ApiKeyCenterScreen(viewModel: AuraViewModel) {
         item {
             ScreenSectionHeader(
                 title = "API Key & Provider Center",
-                subtitle = "Android Keystore AES-256-GCM encrypted slots, live connection tests, model discovery, automatic cheapest fallback & cost tracking.",
+                subtitle = "Android Keystore AES-256-GCM encrypted slots, live connection tests, model discovery, automatic fallback & cost tracking.",
                 icon = Icons.Filled.Key
             )
+        }
+
+        item {
+            StudioCard(highlightColor = if (diag.apiKeysConfiguredCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Encrypted Key Vault Status", style = MaterialTheme.typography.titleMedium)
+                    StatusPill(
+                        label = "${diag.apiKeysConfiguredCount} KEY(S) STORED",
+                        color = if (diag.apiKeysConfiguredCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Text(diag.apiKeysDetail, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Auto-Fallback Order: Firebase AI Logic -> Gemini Direct -> Ollama Local -> Groq -> OpenRouter -> DeepSeek -> OpenAI-Compatible. Keys are stored only in Android Keystore and never logged.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         items(providers, key = { it.providerId }) { provider ->

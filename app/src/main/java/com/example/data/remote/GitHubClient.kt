@@ -695,19 +695,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-      - name: Prepare debug keystore
+      - name: Restore keystore
         env:
-          DEBUG_KEYSTORE_BASE64: ${'$'}{{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${'$'}{{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "${'$'}DEBUG_KEYSTORE_BASE64" ]; then
-            echo "${'$'}DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -keypass android -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -z "${'$'}KEYSTORE_BASE64" ]; then
+            echo "KEYSTORE_BASE64 secret is empty or missing"
+            exit 1
           fi
-      - run: |
+          printf '%s' "${'$'}KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > debug.keystore
+          ls -l debug.keystore
+      - name: Verify keystore
+        run: keytool -list -keystore debug.keystore -storepass android | head -5
+      - name: Run Unit Tests
+        run: |
+          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew testDebugUnitTest; else gradle testDebugUnitTest; fi
+      - name: Build Debug APK
+        run: |
           if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew assembleDebug; else gradle assembleDebug; fi
       - uses: actions/upload-artifact@v4
         with:

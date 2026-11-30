@@ -19,6 +19,8 @@ import com.example.automation.AuraAutomationController
 import com.example.core.ApkSelfUpdateManager
 import com.example.core.BackupManager
 import com.example.core.CryptoVault
+import com.example.core.FirebaseDiagnostics
+import com.example.core.LocalStudioStore
 import com.example.data.local.A2AAgentMessageEntity
 import com.example.data.local.AgencyAgentEntity
 import com.example.data.local.AgencyVersionHistoryEntity
@@ -394,6 +396,7 @@ class AuraViewModel(
                     gitHubClient.authenticateUser().onSuccess { _gitHubAccount.value = it }
                 }
             }.onFailure { Log.w(TAG, "GitHub pre-check skipped: ${it.message}") }
+            runCatching { FirebaseDiagnostics.refresh(app, vault) }
         }
     }
 
@@ -750,6 +753,18 @@ class AuraViewModel(
         if (userMessage.isBlank()) return
         launchTask("AURA Chat") {
             firestore.postAgentMessage("OWNER", AgentRole.CEO_AGENT.name, "aura_main", userMessage, "CHAT")
+            runCatching {
+                localDb.agentConversationLogDao().insert(
+                    AgentConversationLogEntity(
+                        threadId = "aura_main",
+                        fromAgentId = "OWNER",
+                        toAgentId = AgentRole.CEO_AGENT.name,
+                        taskType = "CHAT",
+                        message = userMessage,
+                        status = "COMPLETED"
+                    )
+                )
+            }
             val profile = (companyProfileState.value as? UiState.Success)?.data
             val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
             val reply = orchestrator.runSingleAgentTask(
@@ -758,8 +773,36 @@ class AuraViewModel(
                 "Owner asked: '$userMessage'\nCompany: ${profile?.companyName}, Channels: ${channels.joinToString { it.channelTitle }}, Daily Budget: $${profile?.dailyBudgetUsd}, Publishing Mode: ${profile?.publishingMode}. Respond concisely with concrete actions AURA can run.",
                 budgetRemaining = 10.0
             )
-            if (reply.isFailure) {
-                _statusBanner.value = "AURA response error: ${reply.exceptionOrNull()?.message}"
+            if (reply.isSuccess) {
+                val replyText = reply.getOrNull().orEmpty()
+                runCatching {
+                    localDb.agentConversationLogDao().insert(
+                        AgentConversationLogEntity(
+                            threadId = "aura_main",
+                            fromAgentId = AgentRole.CEO_AGENT.name,
+                            toAgentId = "OWNER",
+                            taskType = "CHAT",
+                            message = replyText,
+                            status = "COMPLETED"
+                        )
+                    )
+                }
+            } else {
+                val err = reply.exceptionOrNull()?.message ?: "Unable to generate response"
+                runCatching {
+                    localDb.agentConversationLogDao().insert(
+                        AgentConversationLogEntity(
+                            threadId = "aura_main",
+                            fromAgentId = AgentRole.CEO_AGENT.name,
+                            toAgentId = "OWNER",
+                            taskType = "ERROR",
+                            message = "AURA response error",
+                            status = "ERROR",
+                            errorDetails = err
+                        )
+                    )
+                }
+                _statusBanner.value = "AURA response error: $err"
             }
         }
     }
@@ -1000,12 +1043,9 @@ class AuraViewModel(
             if (apiKey.isNotBlank()) {
                 vault.putSecret(providerId, apiKey.trim())
             }
-            val effectiveEnabled = if (providerId == "gemini_direct" && (apiKey.isNotBlank() || vault.hasSecret(providerId))) {
-                true
-            } else {
-                enabled
-            }
+            val effectiveEnabled = if (apiKey.isNotBlank()) true else enabled
             localDb.providerConfigDao().updateSettings(providerId, defaultModel.trim(), effectiveEnabled, trimmedUrl, System.currentTimeMillis())
+            FirebaseDiagnostics.refresh(app, vault)
             firestore.appendAuditLog("API_KEY", "OWNER", "Updated encrypted config for $providerId", "Model: $defaultModel", "SUCCESS")
             _statusBanner.value = "Encrypted key & config saved for $providerId."
         }
@@ -1015,6 +1055,7 @@ class AuraViewModel(
         vault.deleteSecret(providerId)
         launchTask("Delete Key") {
             localDb.providerConfigDao().updateHealth(providerId, "UNCHECKED", 0L, "Key deleted", "", System.currentTimeMillis())
+            FirebaseDiagnostics.refresh(app, vault)
             _statusBanner.value = "Deleted encrypted key for $providerId."
         }
     }
@@ -1022,7 +1063,23 @@ class AuraViewModel(
     fun testProvider(provider: ProviderConfigEntity) {
         launchTask("Test ${provider.displayName}") {
             val res = modelClient.testProviderConnection(provider)
+            FirebaseDiagnostics.refresh(app, vault)
             _statusBanner.value = "${provider.displayName}: ${res.status} — ${res.message}"
+        }
+    }
+
+    fun runSystemDiagnostics() {
+        launchTask("System Diagnostics") {
+            val snap = FirebaseDiagnostics.runFullDiagnostics(
+                context = app,
+                modelClient = modelClient,
+                vault = vault,
+                providerDao = localDb.providerConfigDao()
+            )
+            val fbLabel = if (snap.firebaseConnected) "Connected" else "Disconnected"
+            val gemLabel = if (snap.geminiConnected) "Connected" else "Disconnected"
+            val olLabel = if (snap.ollamaConnected) "Connected" else "Disconnected"
+            _statusBanner.value = "Diagnostics: Firebase=$fbLabel • Gemini=$gemLabel • Ollama=$olLabel • Network=${snap.networkStatus}"
         }
     }
 
@@ -1908,15 +1965,15 @@ class AuraViewModel(
             initializer {
                 val firebaseReady = com.example.AuraApplication.isFirebaseConfigured(app)
                 val firestoreDb = if (firebaseReady) {
-                    runCatching {
-                        val dbId = app.getString(R.string.firestore_database_id)
-                        FirebaseFirestore.getInstance(dbId)
-                    }.getOrNull()
+                    AuraFirestoreRepository.resolveFirestoreInstance(app)
                 } else null
                 val firebaseAuth = if (firebaseReady) {
                     runCatching { Firebase.auth }.getOrNull()
                 } else null
-                val firestoreRepo = AuraFirestoreRepository(firestoreDb, firebaseAuth)
+                val localStudioStore = if (currentUserId == LocalStudioStore.LOCAL_UID) {
+                    LocalStudioStore(app)
+                } else null
+                val firestoreRepo = AuraFirestoreRepository(firestoreDb, firebaseAuth, localStudioStore)
                 val localDb = AuraLocalDb.getInstance(app)
                 val vault = CryptoVault(app)
                 val modelClient = ModelProviderClient(vault, localDb.providerConfigDao(), app)

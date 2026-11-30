@@ -20,6 +20,7 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -109,9 +110,27 @@ class ModelProviderClient(
             .filter { it.enabled && it.category == "TEXT" }
             .sortedWith(compareBy<ProviderConfigEntity> { it.estimatedCostPer1kUnits }.thenBy { it.priorityOrder })
 
-        // Structured JSON schemas always route to Firebase AI Logic Gemini first for guaranteed schema compliance
-        if (jsonSchema != null || providers.isEmpty()) {
+        val firebaseEnabled = providers.any { it.providerId == "firebase_gemini" }
+        var firebaseAttempted = false
+        // Structured JSON schemas prefer Firebase AI Logic first when Firebase is ready & enabled,
+        // and cleanly fall back to Gemini Direct JSON mode or configured OpenAI/Ollama providers if unavailable.
+        if (jsonSchema != null && firebaseEnabled && isFirebaseReady()) {
+            firebaseAttempted = true
+            val fbSchemaRes = callFirebaseGemini(fullPrompt, preferReasoning, preferLite, jsonSchema)
+            if (fbSchemaRes.isSuccess) {
+                return fbSchemaRes
+            }
+            Log.w(TAG, "Firebase AI schema call failed (${fbSchemaRes.exceptionOrNull()?.message}); attempting fallback provider.")
+        }
+
+        if (providers.isEmpty()) {
             return callFirebaseGemini(fullPrompt, preferReasoning, preferLite, jsonSchema)
+        }
+
+        val effectivePrompt = if (jsonSchema != null) {
+            "$fullPrompt\n\nRespond ONLY with valid raw JSON (no markdown fences)."
+        } else {
+            fullPrompt
         }
 
         var lastError: Throwable? = null
@@ -123,10 +142,14 @@ class ModelProviderClient(
                 continue
             }
             val result = when (provider.providerId) {
-                "firebase_gemini" -> callFirebaseGemini(fullPrompt, preferReasoning, preferLite, null)
-                "gemini_direct" -> callGeminiDirect(provider, fullPrompt)
-                "ollama_local" -> callOllama(provider, fullPrompt)
-                "openrouter", "deepseek", "openai_compat" -> callOpenAiCompatible(provider, fullPrompt)
+                "firebase_gemini" -> {
+                    if (firebaseAttempted) continue
+                    firebaseAttempted = true
+                    callFirebaseGemini(fullPrompt, preferReasoning, preferLite, jsonSchema)
+                }
+                "gemini_direct" -> callGeminiDirect(provider, effectivePrompt, forceJson = jsonSchema != null)
+                "ollama_local" -> callOllama(provider, effectivePrompt)
+                "openrouter", "deepseek", "groq", "openai_compat" -> callOpenAiCompatible(provider, effectivePrompt)
                 else -> continue
             }
             if (result.isSuccess) {
@@ -144,13 +167,13 @@ class ModelProviderClient(
             }
         }
 
-        // Final fallback to built-in Firebase AI Logic if custom providers failed or lacked keys
-        val fallback = callFirebaseGemini(fullPrompt, preferReasoning, preferLite, null)
-        return if (fallback.isSuccess) {
-            fallback
-        } else {
-            Result.failure(lastError ?: fallback.exceptionOrNull() ?: IllegalStateException("No available text provider"))
+        // Final fallback to built-in Firebase AI Logic only if enabled & not yet attempted
+        if (firebaseEnabled && !firebaseAttempted) {
+            val fallback = callFirebaseGemini(fullPrompt, preferReasoning, preferLite, jsonSchema)
+            if (fallback.isSuccess) return fallback
+            return Result.failure(lastError ?: fallback.exceptionOrNull() ?: IllegalStateException("No available text provider"))
         }
+        return Result.failure(lastError ?: IllegalStateException("No available text provider"))
     }
 
     private suspend fun callFirebaseGemini(
@@ -191,6 +214,10 @@ class ModelProviderClient(
                     if (responseText.isNullOrBlank()) {
                         throw IllegalStateException("Firebase AI Logic ($modelName) returned an empty response.")
                     }
+                } catch (e: TimeoutCancellationException) {
+                    lastErr = SocketTimeoutException("Firebase AI Logic request timed out")
+                    if (attempt >= 2) break
+                    delay(retryBaseDelayMs * attempt)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -253,7 +280,8 @@ class ModelProviderClient(
 
     suspend fun callGeminiDirect(
         provider: ProviderConfigEntity,
-        prompt: String
+        prompt: String,
+        forceJson: Boolean = false
     ): Result<AiTextResult> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val apiKey = vault.getSecret(provider.providerId)
@@ -274,6 +302,11 @@ class ModelProviderClient(
                     })
                 })
             })
+            if (forceJson) {
+                put("generationConfig", JSONObject().apply {
+                    put("responseMimeType", "application/json")
+                })
+            }
         }
         val request = Request.Builder()
             .url(endpoint)
@@ -619,11 +652,17 @@ class ModelProviderClient(
                     return@withContext ProviderCheckResult(provider.providerId, status, latency, emptyList(), msg)
                 }
                 val arr = JSONObject(listRaw).optJSONArray("models") ?: JSONArray()
-                val discovered = (0 until minOf(arr.length(), 15)).mapNotNull { idx ->
-                    arr.getJSONObject(idx).optString("name").removePrefix("models/").takeIf { it.isNotBlank() }
-                }
+                val discovered = (0 until arr.length()).mapNotNull { idx ->
+                    val obj = arr.getJSONObject(idx)
+                    val name = obj.optString("name").removePrefix("models/")
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    val supportsGen = if (methods == null || methods.length() == 0) true else {
+                        (0 until methods.length()).any { methods.optString(it) == "generateContent" }
+                    }
+                    if (name.isNotBlank() && supportsGen && name.contains("gemini")) name else null
+                }.take(20)
                 val activeModel = provider.defaultModel.removePrefix("models/").takeIf { it.isNotBlank() && (discovered.isEmpty() || it in discovered) }
-                    ?: discovered.firstOrNull { it.contains("gemini") } ?: provider.defaultModel
+                    ?: discovered.firstOrNull { it.contains("flash") } ?: discovered.firstOrNull() ?: provider.defaultModel
                 val testProvider = provider.copy(defaultModel = activeModel, availableModelsCsv = discovered.joinToString(","))
                 val chatRes = callGeminiDirect(testProvider, "Reply with OK.")
                 val latency = System.currentTimeMillis() - start

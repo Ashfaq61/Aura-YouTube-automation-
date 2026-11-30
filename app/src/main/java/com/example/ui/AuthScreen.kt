@@ -393,6 +393,20 @@ fun AuthScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (!googleSignInAvailable && diagnostics.googleLoginDetail.isNotBlank()) {
+                                Text(
+                                    text = diagnostics.googleLoginDetail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            if (diagnostics.apkSha1.isNotBlank()) {
+                                Text(
+                                    text = "APK SHA-1: ${diagnostics.apkSha1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 

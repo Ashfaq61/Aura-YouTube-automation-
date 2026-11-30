@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import com.example.R
+import com.example.core.LocalStudioStore
 import com.example.data.model.AgentMessageRecord
 import com.example.data.model.AgentTaskRecord
 import com.example.data.model.AuditLogItem
@@ -32,20 +33,17 @@ import kotlinx.coroutines.tasks.await
 
 class AuraFirestoreRepository(
     private val db: FirebaseFirestore?,
-    private val auth: FirebaseAuth? = null
+    private val auth: FirebaseAuth? = null,
+    private val localStudioStore: LocalStudioStore? = null
 ) {
     constructor(context: Context) : this(
-        db = if (runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)) {
-            runCatching {
-                FirebaseFirestore.getInstance(
-                    context.applicationContext.getString(R.string.firestore_database_id)
-                )
-            }.getOrNull()
-        } else null,
+        db = resolveFirestoreInstance(context),
         auth = if (runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)) {
             runCatching { Firebase.auth }.getOrNull()
         } else null
     )
+
+    private fun useLocalGuestStore(): Boolean = localStudioStore != null && auth?.currentUser == null
 
     private fun requireDb(): FirebaseFirestore {
         return db ?: throw IllegalStateException("Cloud Firestore is not configured in this build.")
@@ -92,7 +90,16 @@ class AuraFirestoreRepository(
         )
     }
 
-    fun observeCompanyProfile(): Flow<UserCompanyProfile?> = flow {
+    fun observeCompanyProfile(): Flow<UserCompanyProfile?> =
+        localStudioStore?.let { store ->
+            if (auth?.currentUser == null || db == null) {
+                store.observeProfile()
+            } else {
+                observeCloudCompanyProfile()
+            }
+        } ?: observeCloudCompanyProfile()
+
+    private fun observeCloudCompanyProfile(): Flow<UserCompanyProfile?> = flow {
         if (db == null || auth?.currentUser == null) {
             emit(null)
             return@flow
@@ -121,33 +128,43 @@ class AuraFirestoreRepository(
     }
 
     fun observeChannels(): Flow<List<ManagedChannel>> =
-        observeUserSubcollection("channels", ManagedChannel::class.java)
+        if (useLocalGuestStore()) localStudioStore!!.observeChannels()
+        else observeUserSubcollection("channels", ManagedChannel::class.java)
 
     fun observeTrends(): Flow<List<TrendOpportunity>> =
-        observeUserSubcollection("trends", TrendOpportunity::class.java)
+        if (useLocalGuestStore()) localStudioStore!!.observeTrends()
+        else observeUserSubcollection("trends", TrendOpportunity::class.java)
 
     fun observeCompetitors(): Flow<List<CompetitorProfile>> =
-        observeUserSubcollection("competitors", CompetitorProfile::class.java)
+        if (useLocalGuestStore()) localStudioStore!!.observeCompetitors()
+        else observeUserSubcollection("competitors", CompetitorProfile::class.java)
 
     fun observeProductions(): Flow<List<VideoProductionJob>> =
-        observeUserSubcollection("productions", VideoProductionJob::class.java)
+        if (useLocalGuestStore()) localStudioStore!!.observeProductions()
+        else observeUserSubcollection("productions", VideoProductionJob::class.java)
 
     fun observeAgentTasks(): Flow<List<AgentTaskRecord>> =
-        observeUserSubcollection("agent_tasks", AgentTaskRecord::class.java, limitCount = 120)
+        if (useLocalGuestStore()) localStudioStore!!.observeAgentTasks()
+        else observeUserSubcollection("agent_tasks", AgentTaskRecord::class.java, limitCount = 120)
 
     fun observeAgentMessages(): Flow<List<AgentMessageRecord>> =
-        observeUserSubcollection("agent_messages", AgentMessageRecord::class.java, limitCount = 150)
+        if (useLocalGuestStore()) localStudioStore!!.observeAgentMessages()
+        else observeUserSubcollection("agent_messages", AgentMessageRecord::class.java, limitCount = 150)
 
     fun observeCommunityComments(): Flow<List<CommunityCommentItem>> =
-        observeUserSubcollection("community_comments", CommunityCommentItem::class.java)
+        if (useLocalGuestStore()) localStudioStore!!.observeComments()
+        else observeUserSubcollection("community_comments", CommunityCommentItem::class.java)
 
     fun observeDiscoveredTools(): Flow<List<DiscoveredToolItem>> =
-        observeUserSubcollection("discovered_tools", DiscoveredToolItem::class.java)
+        if (useLocalGuestStore()) localStudioStore!!.observeTools()
+        else observeUserSubcollection("discovered_tools", DiscoveredToolItem::class.java)
 
     fun observeAuditLogs(): Flow<List<AuditLogItem>> =
-        observeUserSubcollection("audit_logs", AuditLogItem::class.java, limitCount = 150)
+        if (useLocalGuestStore()) localStudioStore!!.observeAuditLogs()
+        else observeUserSubcollection("audit_logs", AuditLogItem::class.java, limitCount = 150)
 
     suspend fun ensureCompanyProfileInitialized(): Result<Unit> {
+        if (useLocalGuestStore()) return Result.success(Unit)
         if (db == null) return Result.failure(IllegalStateException("Cloud Firestore is not configured"))
         val uid = auth?.currentUser?.uid ?: return Result.failure(IllegalStateException("Unauthenticated"))
         val path = "users/$uid"
@@ -193,6 +210,20 @@ class AuraFirestoreRepository(
         preferredPublishHours: List<Int>? = null,
         allowedCategories: List<String>? = null
     ): Result<Unit> {
+        if (useLocalGuestStore()) {
+            localStudioStore!!.updateProfile(
+                companyName = companyName,
+                automationEnabled = automationEnabled,
+                dailyVideoLimit = dailyVideoLimit,
+                dailyBudgetUsd = dailyBudgetUsd,
+                spentTodayUsd = spentTodayUsd,
+                publishingMode = publishingMode,
+                emergencyStopActive = emergencyStopActive,
+                preferredPublishHours = preferredPublishHours,
+                allowedCategories = allowedCategories
+            )
+            return Result.success(Unit)
+        }
         var path = "users/unknown"
         return try {
             val uid = requireUserId()
@@ -224,6 +255,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveChannel(channel: ManagedChannel): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveChannel(channel))
+        }
         var path = "users/unknown/channels"
         return try {
             val uid = requireUserId()
@@ -284,6 +318,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveTrend(trend: TrendOpportunity): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveTrend(trend))
+        }
         var path = "users/unknown/trends"
         return try {
             val uid = requireUserId()
@@ -335,6 +372,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveCompetitor(competitor: CompetitorProfile): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveCompetitor(competitor))
+        }
         var path = "users/unknown/competitors"
         return try {
             val uid = requireUserId()
@@ -368,6 +408,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveProduction(job: VideoProductionJob): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveProduction(job))
+        }
         var path = "users/unknown/productions"
         return try {
             val uid = requireUserId()
@@ -426,6 +469,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveAgentTask(task: AgentTaskRecord): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveAgentTask(task))
+        }
         var path = "users/unknown/agent_tasks"
         return try {
             val uid = requireUserId()
@@ -473,6 +519,9 @@ class AuraFirestoreRepository(
         content: String,
         decisionType: String = "MESSAGE"
     ): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.postAgentMessage(fromAgent, toAgent, threadId, content, decisionType))
+        }
         var path = "users/unknown/agent_messages"
         return try {
             val uid = requireUserId()
@@ -500,6 +549,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveCommunityComment(comment: CommunityCommentItem): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveComment(comment))
+        }
         var path = "users/unknown/community_comments"
         return try {
             val uid = requireUserId()
@@ -541,6 +593,9 @@ class AuraFirestoreRepository(
     }
 
     suspend fun saveDiscoveredTool(tool: DiscoveredToolItem): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveTool(tool))
+        }
         var path = "users/unknown/discovered_tools"
         return try {
             val uid = requireUserId()
@@ -590,6 +645,9 @@ class AuraFirestoreRepository(
         status: String = "SUCCESS",
         costUsd: Double = 0.0
     ): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.appendAuditLog(category, actor, action, details, status, costUsd))
+        }
         var path = "users/unknown/audit_logs"
         return try {
             val uid = requireUserId()
@@ -618,6 +676,10 @@ class AuraFirestoreRepository(
     }
 
     suspend fun deleteDocument(subcollection: String, docId: String): Result<Unit> {
+        if (useLocalGuestStore()) {
+            localStudioStore!!.deleteItem(subcollection, docId)
+            return Result.success(Unit)
+        }
         var path = "users/unknown/$subcollection/$docId"
         return try {
             val uid = requireUserId()
@@ -631,6 +693,24 @@ class AuraFirestoreRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun resolveFirestoreInstance(context: Context): FirebaseFirestore? {
+            val appCtx = context.applicationContext
+            val hasFirebase = runCatching { FirebaseApp.getApps(appCtx).isNotEmpty() }.getOrDefault(false)
+            if (!hasFirebase) return null
+            return runCatching {
+                val configuredDbId = appCtx.getString(R.string.firestore_database_id).trim()
+                val projectId = runCatching { FirebaseApp.getInstance().options.projectId.orEmpty() }.getOrDefault("")
+                val effectiveDbId = if (projectId == "aura-ai-c127c" && configuredDbId.startsWith("ai-studio-android-")) {
+                    "(default)"
+                } else {
+                    configuredDbId.ifBlank { "(default)" }
+                }
+                FirebaseFirestore.getInstance(effectiveDbId)
+            }.getOrNull()
         }
     }
 }

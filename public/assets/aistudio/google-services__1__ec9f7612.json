@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "328805170154",
+    "project_id": "aura-ai-c127c",
+    "storage_bucket": "aura-ai-c127c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:328805170154:android:04b193f1c10dce89d4d093",
+        "android_client_info": {
+          "package_name": "com.aistudio.auraai.ytkmpq"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBjbhNN2o1-wKkPwOOPejkSAFKOFuLEozo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

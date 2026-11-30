@@ -625,6 +625,18 @@ abstract class AuraLocalDb : RoomDatabase() {
                     estimatedCostPer1kUnits = 0.0005
                 ),
                 ProviderConfigEntity(
+                    providerId = "groq",
+                    displayName = "Groq Cloud (Fast LPU Inference)",
+                    category = "TEXT",
+                    baseUrl = "https://api.groq.com/openai/v1",
+                    defaultModel = "llama-3.3-70b-versatile",
+                    availableModelsCsv = "llama-3.3-70b-versatile,llama-3.1-8b-instant,mixtral-8x7b-32768",
+                    requiresApiKey = true,
+                    enabled = false,
+                    priorityOrder = 6,
+                    estimatedCostPer1kUnits = 0.0002
+                ),
+                ProviderConfigEntity(
                     providerId = "huggingface",
                     displayName = "Hugging Face Inference (Wan 2.2 / LTX / FLUX / Kokoro)",
                     category = "VIDEO",

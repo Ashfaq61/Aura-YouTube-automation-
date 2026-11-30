@@ -104,8 +104,9 @@ class ExampleRobolectricTest {
             AuraLocalDb.seedDefaultProvidersIfNeeded(db)
             AuraLocalDb.seedAgencyAgentsFromAssets(context, db)
             val providers = db.providerConfigDao().observeAll().first()
-            assertEquals(11, providers.size)
+            assertEquals(12, providers.size)
             assertTrue(providers.any { it.providerId == "gemini_direct" })
+            assertTrue(providers.any { it.providerId == "groq" })
 
             val agents = db.agencyAgentDao().observeAll().first()
             assertEquals(268, agents.size)
@@ -729,6 +730,102 @@ class ExampleRobolectricTest {
             .assertExists()
             .performClick()
         assertTrue(enteredGuest)
+    }
+
+    @Test
+    fun `diagnostics report unverified or disconnected before real probes run`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snap = com.example.core.FirebaseDiagnostics.refresh(context)
+        assertFalse(snap.firebaseConnected)
+        assertFalse(snap.geminiConnected)
+        assertFalse(snap.ollamaConnected)
+        assertEquals("UNVERIFIED", snap.firebaseProbeStatus)
+        assertEquals("UNVERIFIED", snap.geminiProbeStatus)
+        assertEquals("UNVERIFIED", snap.ollamaProbeStatus)
+        assertTrue(snap.apkSha1.isNotBlank() || snap.packageName == "com.aistudio.auraai.ytkmpq")
+    }
+
+    @Test
+    fun `guest local studio store persists settings, chat history, and channels while strict repo enforces sign in`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localStore = com.example.core.LocalStudioStore(context)
+        val guestRepo = AuraFirestoreRepository(db = null, auth = null, localStudioStore = localStore)
+
+        guestRepo.updateCompanySettings(companyName = "AURA Offline Lab", dailyBudgetUsd = 25.0, publishingMode = "DRAFT_ONLY").getOrThrow()
+        guestRepo.postAgentMessage("OWNER", "CEO_AGENT", "aura_main", "Run local audit", "CHAT").getOrThrow()
+        val profile = guestRepo.observeCompanyProfile().first()
+        val msgs = guestRepo.observeAgentMessages().first()
+        assertEquals("AURA Offline Lab", profile?.companyName)
+        assertEquals(25.0, profile?.dailyBudgetUsd ?: 0.0, 0.01)
+        assertTrue(msgs.any { it.content == "Run local audit" })
+
+        // Strict repository (without LocalStudioStore) must still block writes when signed out
+        val strictRepo = AuraFirestoreRepository(db = null, auth = null, localStudioStore = null)
+        val strictWrite = strictRepo.updateCompanySettings(companyName = "ShouldFail")
+        assertTrue(strictWrite.isFailure)
+    }
+
+    @Test
+    fun `groq provider and gemini direct json fallback execute cleanly without firebase ai`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            AuraLocalDb.seedDefaultProvidersIfNeeded(db)
+            db.providerConfigDao().updateSettings("firebase_gemini", "gemini-3.8-flash", false, "", 0L)
+            db.providerConfigDao().updateSettings("gemini_direct", "gemini-2.5-flash", true, "https://generativelanguage.googleapis.com/v1beta", 0L)
+            val vault = CryptoVault(context)
+            vault.putSecret("groq", "gsk_test_groq_key")
+            vault.putSecret("gemini_direct", "AIza_test_gemini_key")
+
+            var sawJsonMime = false
+            val fakeTransport = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val url = req.url.toString()
+                    val bodyStr = okio.Buffer().also { req.body?.writeTo(it) }.readUtf8()
+                    if (url.contains("generativelanguage.googleapis.com") &&
+                        bodyStr.contains("responseMimeType") &&
+                        bodyStr.contains("json")
+                    ) {
+                        sawJsonMime = true
+                    }
+                    val respBody = when {
+                        url.contains("api.groq.com") ->
+                            """{"choices":[{"message":{"content":"GROQ_OK"}}],"usage":{"total_tokens":12}}"""
+                        url.contains("generativelanguage.googleapis.com") ->
+                            """{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}"""
+                        else -> "{}"
+                    }
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(respBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+
+            val client = ModelProviderClient(vault, db.providerConfigDao(), context, retryBaseDelayMs = 0L, customHttpClient = fakeTransport)
+            val groqProvider = db.providerConfigDao().getById("groq")!!
+            val groqTest = client.testProviderConnection(groqProvider)
+            assertEquals("CONNECTED", groqTest.status)
+
+            // Fallback via generateText(jsonSchema != null) should fall back to gemini_direct when Firebase AI fails
+            val fallback = client.generateText(
+                prompt = "Return JSON",
+                jsonSchema = com.google.firebase.ai.type.Schema.obj(
+                    mapOf("ok" to com.google.firebase.ai.type.Schema.boolean())
+                )
+            )
+            assertTrue(fallback.isSuccess)
+            assertEquals("gemini_direct", fallback.getOrThrow().providerId)
+            assertTrue(sawJsonMime)
+        } finally {
+            db.close()
+        }
     }
 }
 

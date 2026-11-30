@@ -40,6 +40,15 @@ jobs:
       - name: Verify keystore
         run: keytool -list -keystore debug.keystore -storepass android | head -5
 
+      - name: Run Unit Tests
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew testDebugUnitTest
+          else
+            gradle testDebugUnitTest
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then

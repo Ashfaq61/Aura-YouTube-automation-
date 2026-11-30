@@ -1,24 +1,46 @@
 package com.example.core
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.util.Log
+import androidx.credentials.CredentialManager
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.data.local.ProviderConfigDao
+import com.example.data.remote.AuraFirestoreRepository
+import com.example.data.remote.ModelProviderClient
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class FirebaseDiagnosticSnapshot(
     val packageName: String = "",
     val firebaseAppInitialized: Boolean = false,
     val firebaseProjectId: String = "",
+    val firebaseAppId: String = "",
     val firestoreDatabaseId: String = "",
+    val expectedProjectId: String = FirebaseDiagnostics.EXPECTED_FIREBASE_PROJECT_ID,
+    val expectedAppId: String = FirebaseDiagnostics.EXPECTED_FIREBASE_APP_ID,
+    val projectMatchesTarget: Boolean = false,
     val webClientIdConfigured: Boolean = false,
     val webClientIdPreview: String = "",
     val appCheckConfigured: Boolean = false,
@@ -27,11 +49,45 @@ data class FirebaseDiagnosticSnapshot(
     val authUserEmail: String = "",
     val firestoreReady: Boolean = false,
     val firebaseAiReady: Boolean = false,
-    val lastInitError: String = ""
+    val lastInitError: String = "",
+    // Real live-probed service statuses (never marked connected without an actual test)
+    val firebaseConnected: Boolean = false,
+    val firebaseProbeStatus: String = "UNVERIFIED",
+    val firebaseProbeDetail: String = "Tap 'Test Again' to run a real Firebase connectivity probe.",
+    val firebaseLastSuccessMs: Long = 0L,
+    val googleLoginStatus: String = "NOT_CONFIGURED",
+    val googleLoginDetail: String = "Google Sign-In status not checked yet.",
+    val geminiConnected: Boolean = false,
+    val geminiProbeStatus: String = "UNVERIFIED",
+    val geminiProbeDetail: String = "Tap 'Test Again' to test Gemini AI connectivity.",
+    val geminiLastSuccessMs: Long = 0L,
+    val ollamaConnected: Boolean = false,
+    val ollamaProbeStatus: String = "UNVERIFIED",
+    val ollamaProbeDetail: String = "Tap 'Test Again' to check Ollama (/api/tags & /api/chat).",
+    val ollamaLastSuccessMs: Long = 0L,
+    val apiKeysConfiguredCount: Int = 0,
+    val apiKeysStatus: String = "MISSING",
+    val apiKeysDetail: String = "No encrypted API keys saved in vault yet.",
+    val networkOnline: Boolean = false,
+    val networkStatus: String = "UNKNOWN",
+    val networkTransport: String = "",
+    val apkSha1: String = "",
+    val apkSha256: String = "",
+    val diagnosticLogs: List<String> = emptyList(),
+    val lastDiagnosticsRunMs: Long = 0L
 )
 
 object FirebaseDiagnostics {
     private const val TAG = "FirebaseDiagnostics"
+    private const val PREFS_NAME = "aura_diagnostics_timestamps_v1"
+    private const val KEY_FB_LAST_OK = "fb_last_ok_ms"
+    private const val KEY_GEMINI_LAST_OK = "gemini_last_ok_ms"
+    private const val KEY_OLLAMA_LAST_OK = "ollama_last_ok_ms"
+
+    const val EXPECTED_FIREBASE_PROJECT_ID = "aura-ai-c127c"
+    const val EXPECTED_FIREBASE_PROJECT_NUMBER = "328805170154"
+    const val EXPECTED_FIREBASE_APP_ID = "1:328805170154:android:04b193f1c10dce89d4d093"
+    const val EXPECTED_PACKAGE_NAME = "com.aistudio.auraai.ytkmpq"
 
     private val _state = MutableStateFlow(FirebaseDiagnosticSnapshot())
     val state: StateFlow<FirebaseDiagnosticSnapshot> = _state.asStateFlow()
@@ -44,6 +100,48 @@ object FirebaseDiagnostics {
 
     @Volatile
     private var lastError: String = ""
+
+    @Volatile
+    private var lastFirebaseConnected: Boolean = false
+
+    @Volatile
+    private var lastFirebaseStatus: String = "UNVERIFIED"
+
+    @Volatile
+    private var lastFirebaseDetail: String = "Tap 'Test Again' to run a real Firebase connectivity probe."
+
+    @Volatile
+    private var lastGeminiConnected: Boolean = false
+
+    @Volatile
+    private var lastGeminiStatus: String = "UNVERIFIED"
+
+    @Volatile
+    private var lastGeminiDetail: String = "Tap 'Test Again' to test Gemini AI connectivity."
+
+    @Volatile
+    private var lastOllamaConnected: Boolean = false
+
+    @Volatile
+    private var lastOllamaStatus: String = "UNVERIFIED"
+
+    @Volatile
+    private var lastOllamaDetail: String = "Tap 'Test Again' to check Ollama (/api/tags & /api/chat)."
+
+    @Volatile
+    private var lastDiagnosticsRunAtMs: Long = 0L
+
+    private val logBuffer = ArrayDeque<String>(45)
+
+    fun appendDiagnosticLog(message: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val safe = CryptoVault.redactSecretsForLogs(message.trim())
+        synchronized(logBuffer) {
+            if (logBuffer.size >= 40) logBuffer.removeFirst()
+            logBuffer.addLast("[$ts] $safe")
+        }
+        Log.d(TAG, safe)
+    }
 
     fun lookupWebClientId(context: Context): String {
         return try {
@@ -68,20 +166,80 @@ object FirebaseDiagnostics {
         lastAppCheckMode = mode
         if (error.isNotBlank()) {
             lastError = error
+            appendDiagnosticLog("App Check [$mode]: $error")
+        } else {
+            appendDiagnosticLog("App Check [$mode]: configured=$configured")
         }
     }
 
     fun recordInitError(error: String) {
         lastError = error
+        appendDiagnosticLog("Init warning: $error")
         Log.w(TAG, error)
     }
 
-    fun refresh(context: Context): FirebaseDiagnosticSnapshot {
+    fun checkNetworkStatus(context: Context): Triple<Boolean, String, String> {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return Triple(false, "OFFLINE", "ConnectivityManager unavailable")
+            val network = cm.activeNetwork ?: return Triple(false, "OFFLINE", "No active network")
+            val caps = cm.getNetworkCapabilities(network) ?: return Triple(false, "OFFLINE", "No network capabilities")
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val transport = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                else -> "Other"
+            }
+            when {
+                hasInternet && validated -> Triple(true, "ONLINE", "$transport (Validated)")
+                hasInternet -> Triple(true, "ONLINE", "$transport (Connected)")
+                else -> Triple(false, "OFFLINE", "$transport (No Internet)")
+            }
+        } catch (t: Throwable) {
+            Triple(false, "OFFLINE", t.localizedMessage ?: "Check failed")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun detectApkSigningFingerprints(context: Context): Pair<String, String> {
+        return try {
+            val pm = context.packageManager
+            val pkg = context.packageName
+            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                val sig = signingInfo?.apkContentsSigners?.firstOrNull()
+                    ?: signingInfo?.signingCertificateHistory?.firstOrNull()
+                sig?.toByteArray()
+            } else {
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (certBytes == null) return "" to ""
+            val sha1 = MessageDigest.getInstance("SHA-1").digest(certBytes)
+                .joinToString(":") { "%02X".format(it) }
+            val sha256 = MessageDigest.getInstance("SHA-256").digest(certBytes)
+                .joinToString(":") { "%02X".format(it) }
+            sha1 to sha256
+        } catch (_: Throwable) {
+            "" to ""
+        }
+    }
+
+    fun refresh(
+        context: Context,
+        vault: CryptoVault? = null
+    ): FirebaseDiagnosticSnapshot {
         val appCtx = context.applicationContext
         val firebaseInitialized = runCatching { FirebaseApp.getApps(appCtx).isNotEmpty() }.getOrDefault(false)
-        val projectId = if (firebaseInitialized) {
-            runCatching { FirebaseApp.getInstance().options.projectId.orEmpty() }.getOrDefault("")
-        } else ""
+        val options = if (firebaseInitialized) {
+            runCatching { FirebaseApp.getInstance().options }.getOrNull()
+        } else null
+        val projectId = options?.projectId.orEmpty()
+        val appId = options?.applicationId.orEmpty()
         val dbId = lookupFirestoreDatabaseId(appCtx)
         val webClientId = lookupWebClientId(appCtx)
         val preview = if (webClientId.length > 18) {
@@ -90,12 +248,43 @@ object FirebaseDiagnostics {
         val currentUser = if (firebaseInitialized) {
             runCatching { Firebase.auth.currentUser }.getOrNull()
         } else null
+        val credAvailable = runCatching { CredentialManager.create(appCtx) }.isSuccess
+
+        val (googleStatus, googleDetail) = when {
+            !firebaseInitialized ->
+                "NOT_CONFIGURED" to "FirebaseApp is not initialized. Place valid google-services.json in app/google-services.json."
+            webClientId.isBlank() ->
+                "NOT_CONFIGURED" to "Missing default_web_client_id. Your google-services.json oauth_client array is empty — register SHA-1/SHA-256 and Web OAuth Client ID."
+            !credAvailable ->
+                "NOT_CONFIGURED" to "Google Play Services Credential Manager is unavailable on this device."
+            else ->
+                "CONFIGURED" to "Web Client ID (${preview}) + FirebaseAuth + CredentialManager ready."
+        }
+
+        val (netOnline, netStatus, netTransport) = checkNetworkStatus(appCtx)
+        val (sha1, sha256) = detectApkSigningFingerprints(appCtx)
+        val effectiveVault = vault ?: runCatching { CryptoVault(appCtx) }.getOrNull()
+        val configuredKeys = effectiveVault?.listConfiguredKeys()?.filter { key ->
+            key in TRACKED_KEY_SLOTS && effectiveVault.hasSecret(key)
+        }.orEmpty()
+
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fbLastOk = prefs.getLong(KEY_FB_LAST_OK, 0L)
+        val geminiLastOk = prefs.getLong(KEY_GEMINI_LAST_OK, 0L)
+        val ollamaLastOk = prefs.getLong(KEY_OLLAMA_LAST_OK, 0L)
+        val logsCopy = synchronized(logBuffer) { logBuffer.toList().reversed() }
+
+        val effectiveFbDetail = if (!firebaseInitialized) {
+            "Disconnected: FirebaseApp not initialized (google-services.json missing or mismatched)."
+        } else lastFirebaseDetail
 
         val snap = FirebaseDiagnosticSnapshot(
             packageName = appCtx.packageName,
             firebaseAppInitialized = firebaseInitialized,
             firebaseProjectId = projectId,
+            firebaseAppId = appId,
             firestoreDatabaseId = dbId,
+            projectMatchesTarget = projectId == EXPECTED_FIREBASE_PROJECT_ID && appId == EXPECTED_FIREBASE_APP_ID,
             webClientIdConfigured = webClientId.isNotBlank(),
             webClientIdPreview = preview,
             appCheckConfigured = lastAppCheckConfigured,
@@ -104,10 +293,161 @@ object FirebaseDiagnostics {
             authUserEmail = currentUser?.email.orEmpty(),
             firestoreReady = firebaseInitialized && dbId.isNotBlank(),
             firebaseAiReady = firebaseInitialized && lastAppCheckConfigured,
-            lastInitError = lastError
+            lastInitError = lastError,
+            firebaseConnected = firebaseInitialized && lastFirebaseConnected,
+            firebaseProbeStatus = if (firebaseInitialized) lastFirebaseStatus else "DISCONNECTED",
+            firebaseProbeDetail = effectiveFbDetail,
+            firebaseLastSuccessMs = fbLastOk,
+            googleLoginStatus = googleStatus,
+            googleLoginDetail = googleDetail,
+            geminiConnected = lastGeminiConnected,
+            geminiProbeStatus = lastGeminiStatus,
+            geminiProbeDetail = lastGeminiDetail,
+            geminiLastSuccessMs = geminiLastOk,
+            ollamaConnected = lastOllamaConnected,
+            ollamaProbeStatus = lastOllamaStatus,
+            ollamaProbeDetail = lastOllamaDetail,
+            ollamaLastSuccessMs = ollamaLastOk,
+            apiKeysConfiguredCount = configuredKeys.size,
+            apiKeysStatus = if (configuredKeys.isNotEmpty()) "CONFIGURED" else "MISSING",
+            apiKeysDetail = if (configuredKeys.isNotEmpty()) {
+                "${configuredKeys.size} encrypted key(s) in Android Keystore: ${configuredKeys.joinToString(", ")}"
+            } else {
+                "No user API keys stored yet. Add keys in API Key Center."
+            },
+            networkOnline = netOnline,
+            networkStatus = netStatus,
+            networkTransport = netTransport,
+            apkSha1 = sha1,
+            apkSha256 = sha256,
+            diagnosticLogs = logsCopy,
+            lastDiagnosticsRunMs = lastDiagnosticsRunAtMs
         )
         _state.value = snap
         return snap
+    }
+
+    suspend fun runFullDiagnostics(
+        context: Context,
+        modelClient: ModelProviderClient,
+        vault: CryptoVault,
+        providerDao: ProviderConfigDao
+    ): FirebaseDiagnosticSnapshot = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        lastDiagnosticsRunAtMs = now
+        appendDiagnosticLog("Starting full live infrastructure diagnostics...")
+
+        // 1. Network check
+        val (netOnline, netStatus, netTransport) = checkNetworkStatus(appCtx)
+        appendDiagnosticLog("Network: $netStatus ($netTransport)")
+
+        // 2. Firebase & Firestore real server probe
+        val firebaseInitialized = runCatching { FirebaseApp.getApps(appCtx).isNotEmpty() }.getOrDefault(false)
+        if (!firebaseInitialized) {
+            lastFirebaseConnected = false
+            lastFirebaseStatus = "DISCONNECTED"
+            lastFirebaseDetail = "FirebaseApp is not initialized. Ensure app/google-services.json matches $EXPECTED_PACKAGE_NAME."
+            appendDiagnosticLog("Firebase: DISCONNECTED (FirebaseApp not initialized)")
+        } else {
+            val db = AuraFirestoreRepository.resolveFirestoreInstance(appCtx)
+            val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (db == null) {
+                lastFirebaseConnected = false
+                lastFirebaseStatus = "DISCONNECTED"
+                lastFirebaseDetail = "Firestore instance unavailable."
+                appendDiagnosticLog("Firebase: DISCONNECTED (Firestore instance null)")
+            } else {
+                try {
+                    val targetPath = if (currentUser != null) {
+                        db.collection("users").document(currentUser.uid)
+                    } else {
+                        db.collection("health_probes").document("ping")
+                    }
+                    withTimeout(6_000L) {
+                        targetPath.get(Source.SERVER).await()
+                    }
+                    lastFirebaseConnected = true
+                    lastFirebaseStatus = "CONNECTED"
+                    lastFirebaseDetail = if (currentUser != null) {
+                        "Verified live Firestore read for ${currentUser.email ?: currentUser.uid}."
+                    } else {
+                        "Firestore backend reachable."
+                    }
+                    prefs.edit().putLong(KEY_FB_LAST_OK, System.currentTimeMillis()).apply()
+                    appendDiagnosticLog("Firebase: CONNECTED ($lastFirebaseDetail)")
+                } catch (e: Exception) {
+                    val fse = generateSequence(e as Throwable) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fse?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && currentUser == null) {
+                        // Server actively rejected unauthenticated access per zero-trust rules -> confirms live reachability
+                        lastFirebaseConnected = true
+                        lastFirebaseStatus = "CONNECTED"
+                        lastFirebaseDetail = "Firebase backend reachable (Zero-trust rules active; sign in with Google for cloud workspace sync)."
+                        prefs.edit().putLong(KEY_FB_LAST_OK, System.currentTimeMillis()).apply()
+                        appendDiagnosticLog("Firebase: CONNECTED (Zero-trust rules enforced by server)")
+                    } else {
+                        lastFirebaseConnected = false
+                        lastFirebaseStatus = "DISCONNECTED"
+                        lastFirebaseDetail = fse?.let { "${it.code}: ${it.localizedMessage}" }
+                            ?: (e.localizedMessage ?: "Firebase probe timed out or unreachable")
+                        appendDiagnosticLog("Firebase: DISCONNECTED ($lastFirebaseDetail)")
+                    }
+                }
+            }
+        }
+
+        // 3. Gemini real probe (prefer gemini_direct if key exists, otherwise firebase_gemini)
+        val geminiDirect = providerDao.getById("gemini_direct")
+        val firebaseGemini = providerDao.getById("firebase_gemini")
+        val hasDirectKey = vault.hasSecret("gemini_direct")
+        val geminiTarget = when {
+            hasDirectKey && geminiDirect != null -> geminiDirect
+            firebaseGemini != null -> firebaseGemini
+            else -> null
+        }
+        if (geminiTarget == null) {
+            lastGeminiConnected = false
+            lastGeminiStatus = "DISCONNECTED"
+            lastGeminiDetail = "Gemini provider configuration missing."
+        } else {
+            val probe = modelClient.testProviderConnection(geminiTarget)
+            val ok = probe.status in setOf("CONNECTED", "BUILT_IN", "LOCAL_READY")
+            lastGeminiConnected = ok
+            lastGeminiStatus = if (ok) "CONNECTED" else "DISCONNECTED"
+            lastGeminiDetail = "${geminiTarget.providerId}: ${probe.message}"
+            if (ok) {
+                prefs.edit().putLong(KEY_GEMINI_LAST_OK, System.currentTimeMillis()).apply()
+            }
+            appendDiagnosticLog("Gemini (${geminiTarget.providerId}): $lastGeminiStatus — ${probe.message}")
+        }
+
+        // 4. Ollama real probe (/api/tags + /api/chat)
+        val ollama = providerDao.getById("ollama_local")
+        if (ollama == null) {
+            lastOllamaConnected = false
+            lastOllamaStatus = "DISCONNECTED"
+            lastOllamaDetail = "Ollama provider config missing."
+        } else {
+            val probe = modelClient.testProviderConnection(ollama)
+            val ok = probe.status in setOf("CONNECTED", "LOCAL_READY")
+            lastOllamaConnected = ok
+            lastOllamaStatus = if (ok) "CONNECTED" else "DISCONNECTED"
+            lastOllamaDetail = "${ollama.baseUrl}: ${probe.message}"
+            if (ok) {
+                prefs.edit().putLong(KEY_OLLAMA_LAST_OK, System.currentTimeMillis()).apply()
+            }
+            appendDiagnosticLog("Ollama: $lastOllamaStatus — ${probe.message}")
+        }
+
+        return@withContext refresh(appCtx, vault)
+    }
+
+    fun formatTimestamp(ms: Long): String {
+        if (ms <= 0L) return "Never verified"
+        return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
     }
 
     fun mapAuthErrorMessage(context: Context, error: Throwable): String {
@@ -128,4 +468,16 @@ object FirebaseDiagnostics {
             else -> raw
         }
     }
+
+    private val TRACKED_KEY_SLOTS = setOf(
+        "gemini_direct",
+        "openrouter",
+        "groq",
+        "deepseek",
+        "huggingface",
+        "openai_compat",
+        "pexels",
+        "youtube_oauth_client_id",
+        "github_pat_token"
+    )
 }
