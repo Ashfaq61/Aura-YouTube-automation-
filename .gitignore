@@ -16,6 +16,7 @@
 local.properties
 .env
 debug.keystore
+ks.txt
 *-debug.log
 *.jks
 *.keystore
