@@ -61,7 +61,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExampleRobolectricTest {
 
     @get:Rule
@@ -708,7 +708,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [36], qualifiers = "w411dp-h915dp")
+    @Config(sdk = [34], qualifiers = "w411dp-h915dp")
     fun `auth screen renders startup diagnostics, google sign in button, and guest mode cloud warning`() {
         var enteredGuest = false
         composeRule.setContent {
