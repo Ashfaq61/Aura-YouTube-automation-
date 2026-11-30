@@ -182,3 +182,145 @@ data class BuildRepairHistoryEntity(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "aura_skills")
+data class SkillEntity(
+    @PrimaryKey val skillId: String,
+    val name: String,
+    val category: String,
+    val version: String = "1.0.0",
+    val author: String = "AURA Skill OS",
+    val description: String,
+    val runtimeType: String = "KOTLIN_ENGINE", // KOTLIN_ENGINE, NODE_SANDBOX, PYTHON_SCRIPT, SHELL_SANDBOX, API_CONNECTOR, MCP_TOOL, AGENT_TEMPLATE, WORKFLOW_TEMPLATE
+    val sourcePlatform: String = "BUILT_IN", // BUILT_IN, GITHUB, HUGGING_FACE, MCP, LOCAL_CREATED
+    val sourceUrl: String = "",
+    val license: String = "MIT",
+    val dependenciesCsv: String = "",
+    val permissionsCsv: String = "NETWORK_READ",
+    val inputSchemaJson: String = "{\"type\":\"object\"}",
+    val outputSchemaJson: String = "{\"type\":\"object\"}",
+    val implementationCode: String = "",
+    val unitTestsCode: String = "",
+    val documentationMd: String = "",
+    val testPassed: Boolean = false,
+    val securityStatus: String = "PENDING_TEST", // VERIFIED, BLOCKED, PENDING_TEST
+    val enabled: Boolean = false,
+    val installed: Boolean = false,
+    val previousSnapshotJson: String = "",
+    val usageCount: Int = 0,
+    val successCount: Int = 0,
+    val failureCount: Int = 0,
+    val avgLatencyMs: Long = 0L,
+    val assignedAgentIdsCsv: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "skill_version_history")
+data class SkillVersionHistoryEntity(
+    @PrimaryKey val historyId: String,
+    val skillId: String,
+    val version: String,
+    val action: String, // DISCOVERED, CREATED, TESTED, INSTALLED, UPGRADED, ROLLED_BACK, ENABLED, DISABLED, UNINSTALLED
+    val snapshotJson: String,
+    val testOutput: String = "",
+    val securityNotes: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "skill_workflows")
+data class SkillWorkflowEntity(
+    @PrimaryKey val workflowId: String,
+    val name: String,
+    val objectivePrompt: String,
+    val mode: String = "SEQUENTIAL", // SEQUENTIAL, PARALLEL, CONDITIONAL
+    val stepsJson: String = "[]",
+    val scheduleCron: String = "",
+    val webhookTriggerUrl: String = "",
+    val version: String = "1.0.0",
+    val status: String = "READY", // READY, RUNNING, PAUSED_APPROVAL, COMPLETED, FAILED, ROLLED_BACK
+    val lastCheckpointStep: Int = 0,
+    val lastRunSummary: String = "",
+    val executionLogsJson: String = "[]",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "agent_skill_profiles")
+data class AgentSkillProfileEntity(
+    @PrimaryKey val agentId: String,
+    val installedSkillsCsv: String = "",
+    val requiredSkillsCsv: String = "",
+    val successfulTasks: Int = 0,
+    val failedTasks: Int = 0,
+    val avgExecutionMs: Long = 0L,
+    val qualityScore: Double = 0.0,
+    val benchmarkStatus: String = "UNBENCHMARKED",
+    val lastFailureAnalysis: String = "",
+    val lastAutoLearnedSkillId: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "skill_benchmark_logs")
+data class SkillBenchmarkLogEntity(
+    @PrimaryKey val benchmarkId: String,
+    val agentId: String,
+    val skillId: String,
+    val taskPrompt: String,
+    val beforeScore: Double,
+    val afterScore: Double,
+    val beforeSuccessRate: Double,
+    val afterSuccessRate: Double,
+    val latencyMs: Long,
+    val passed: Boolean,
+    val evidenceSummary: String,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "knowledge_graph_nodes")
+data class KnowledgeGraphNodeEntity(
+    @PrimaryKey val nodeId: String,
+    val category: String, // USER_PREFS, PROJECT_KNOWLEDGE, AGENT_SKILLS, TASK_HISTORY, SUCCESS_WORKFLOW, FAILED_WORKFLOW, TOOL_CONFIG, RESEARCH_FINDING, REPOSITORY_INFO, VIDEO_KNOWLEDGE, BUSINESS_KNOWLEDGE
+    val title: String,
+    val content: String,
+    val sourceCitationsCsv: String = "",
+    val confidenceScore: Double = 0.85,
+    val relatedNodeIdsCsv: String = "",
+    val allowedRolesCsv: String = "*",
+    val version: Int = 1,
+    val retentionDays: Int = 365,
+    val retrievalCount: Int = 0,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "resource_telemetry_logs")
+data class TelemetryMetricEntity(
+    @PrimaryKey val metricId: String,
+    val environment: String, // ANDROID_LOCAL, CLOUD_BACKEND
+    val cpuLoadPercent: Double,
+    val ramUsedMb: Long,
+    val ramTotalMb: Long,
+    val storageFreeMb: Long,
+    val networkStatus: String,
+    val activeWorkerCount: Int,
+    val apiQuotaRemaining: Int,
+    val avgModelLatencyMs: Long,
+    val avgRenderTimeMs: Long,
+    val cloudExpenseUsd: Double,
+    val routedTarget: String, // ANDROID_LOCAL, CLOUD_BACKEND, PAUSED_BUDGET
+    val notes: String = "",
+    val recordedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "localization_glossary")
+data class LocalizationGlossaryEntity(
+    @PrimaryKey val termId: String,
+    val sourceTerm: String,
+    val languageCode: String, // ur, ur-Latn, en, hi, ar, es, fr, de, zh, ja
+    val translatedTerm: String,
+    val pronunciationHint: String = "",
+    val rtlRequired: Boolean = false,
+    val contextNotes: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+

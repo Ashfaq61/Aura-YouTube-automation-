@@ -36,6 +36,7 @@ import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubWorkflowRun
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.YouTubeApiClient
+import com.example.skills.AuraSkillOsEngine
 import com.google.firebase.firestore.FirebaseFirestore
 import java.io.File
 import java.io.FileOutputStream
@@ -64,10 +65,11 @@ class ExampleRobolectricTest {
         }
         assertEquals(AgentRole.CEO_AGENT, AgentRole.fromRaw("UNKNOWN_ROLE"))
 
-        assertEquals(21, AURA_20_SCREENS.size)
+        assertEquals(22, AURA_20_SCREENS.size)
         val uniqueRoutes = AURA_20_SCREENS.map { it.route }.toSet()
-        assertEquals(21, uniqueRoutes.size)
+        assertEquals(22, uniqueRoutes.size)
         assertTrue("github" in uniqueRoutes)
+        assertTrue("skill_os" in uniqueRoutes)
     }
 
     @Test
@@ -319,6 +321,108 @@ class ExampleRobolectricTest {
             }
             assertTrue(mismatchFailure.isFailure)
             sampleApk.delete()
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `modules 26-45 skill os seeds 19 categories and enforces test gate, upgrade rollback, workflows, knowledge ACLs, and telemetry`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            AuraLocalDb.seedSkillOsCatalogIfNeeded(db)
+            AuraLocalDb.seedAgencyAgentsFromAssets(context, db)
+            val skills = db.skillDao().getAllOnce()
+            assertEquals(19, AuraSkillOsEngine.SKILL_CATEGORIES.size)
+            assertTrue(skills.size >= 18)
+
+            val vault = CryptoVault(context)
+            val engine = AuraSkillOsEngine(
+                context = context,
+                localDb = db,
+                firestore = null,
+                modelClient = ModelProviderClient(vault, db.providerConfigDao()),
+                researchClient = TrendResearchClient(),
+                gitHubClient = GitHubClient(context, vault),
+                backendClient = BackendSyncClient(vault)
+            )
+
+            // 1. Security & test gate blocks unsafe and failing skills from registration
+            val blockedDcl = engine.createAndTestSkill(
+                skillId = "bad_dcl",
+                name = "Unsafe Loader",
+                category = "Cybersecurity",
+                description = "Should fail security",
+                implementationCode = "fun load() { DexClassLoader(\"a.dex\") }",
+                unitTestsCode = "assertTrue(true)"
+            )
+            assertTrue(blockedDcl.isFailure)
+            assertEquals(null, db.skillDao().getById("bad_dcl"))
+
+            val failingUnit = engine.createAndTestSkill(
+                skillId = "bad_unit",
+                name = "Failing Skill",
+                category = "Business",
+                description = "Should fail tests",
+                implementationCode = "fun runTask(): Int = 1",
+                unitTestsCode = "FORCE_FAIL"
+            )
+            assertTrue(failingUnit.isFailure)
+            assertEquals(null, db.skillDao().getById("bad_unit"))
+
+            // 2. Valid skill creation -> install -> upgrade -> rollback
+            val created = engine.createAndTestSkill(
+                skillId = "skill_roi_kt",
+                name = "ROI Helper",
+                category = "Business",
+                description = "Calculates ROI",
+                implementationCode = "fun calcRoi(r: Double): Double = r * 2",
+                unitTestsCode = "assertEquals(20.0, calcRoi(10.0))",
+                assignedAgentIdsCsv = "analytics-reporter",
+                autoInstall = true
+            ).getOrThrow()
+            assertTrue(created.installed && created.enabled && created.testPassed)
+
+            val upgraded = engine.upgradeSkill("skill_roi_kt", newDescription = "Calculates ROI v2").getOrThrow()
+            assertEquals("1.0.1", upgraded.version)
+            val rolledBack = engine.rollbackSkill("skill_roi_kt").getOrThrow()
+            assertEquals("1.0.0", rolledBack.version)
+
+            // 3. Autonomous Workflow pause for human approval & resume completion
+            val wf = engine.composeWorkflowFromGoal(
+                name = "Translation & Data QA",
+                objectivePrompt = "Translate titles to urdu and compute data warehouse summary",
+                mode = "SEQUENTIAL",
+                requiresHumanApproval = true
+            )
+            val paused = engine.executeWorkflow(wf.workflowId, resumeFromCheckpoint = true, humanApproved = false).getOrThrow()
+            assertEquals("PAUSED_APPROVAL", paused.status)
+            val completed = engine.executeWorkflow(wf.workflowId, resumeFromCheckpoint = true, humanApproved = true).getOrThrow()
+            assertEquals("COMPLETED", completed.status)
+
+            // 4. Knowledge graph ACL & Multilingual glossary & Live telemetry
+            engine.upsertKnowledgeNode(
+                title = "Confidential Growth Secret",
+                category = "BUSINESS_KNOWLEDGE",
+                content = "Sponsor floor is 3000 USD",
+                allowedRolesCsv = "OWNER,analytics-reporter"
+            )
+            assertTrue(engine.searchKnowledge("analytics-reporter", "Sponsor").isNotEmpty())
+            assertTrue(engine.searchKnowledge("guest-user", "Sponsor").isEmpty())
+
+            val urEntry = engine.addGlossaryEntry("Subscribe", "ur", "سبسکرائب", "subscribe")
+            assertTrue(urEntry.rtlRequired)
+
+            val telemetry = engine.collectLiveResourceTelemetry(dailyBudgetUsd = 10.0, spentTodayUsd = 1.0)
+            assertTrue(telemetry.ramTotalMb > 0L)
+            assertTrue(telemetry.storageFreeMb > 0L)
+
+            val bench = engine.runAgentBenchmarkAndLearn("engineering-ai-engineer", "Compile SEO matrix", simulateMissingSkill = true).getOrThrow()
+            assertTrue(bench.afterScore > bench.beforeScore)
+            assertTrue(bench.passed)
         } finally {
             db.close()
         }

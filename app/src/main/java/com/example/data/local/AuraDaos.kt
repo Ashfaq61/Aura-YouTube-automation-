@@ -165,3 +165,114 @@ interface BuildRepairHistoryDao {
     suspend fun upsert(entry: BuildRepairHistoryEntity)
 }
 
+@Dao
+interface SkillDao {
+    @Query("SELECT * FROM aura_skills ORDER BY installed DESC, enabled DESC, usageCount DESC, name ASC")
+    fun observeAll(): Flow<List<SkillEntity>>
+
+    @Query("SELECT * FROM aura_skills ORDER BY installed DESC, name ASC")
+    suspend fun getAllOnce(): List<SkillEntity>
+
+    @Query("SELECT * FROM aura_skills WHERE skillId = :skillId LIMIT 1")
+    suspend fun getById(skillId: String): SkillEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfMissing(list: List<SkillEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SkillEntity)
+
+    @Query("DELETE FROM aura_skills WHERE skillId = :skillId")
+    suspend fun deleteById(skillId: String)
+}
+
+@Dao
+interface SkillVersionHistoryDao {
+    @Query("SELECT * FROM skill_version_history ORDER BY createdAtMs DESC LIMIT 150")
+    fun observeAll(): Flow<List<SkillVersionHistoryEntity>>
+
+    @Query("SELECT * FROM skill_version_history WHERE skillId = :skillId ORDER BY createdAtMs DESC LIMIT 20")
+    suspend fun getBySkillId(skillId: String): List<SkillVersionHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: SkillVersionHistoryEntity)
+}
+
+@Dao
+interface SkillWorkflowDao {
+    @Query("SELECT * FROM skill_workflows ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<SkillWorkflowEntity>>
+
+    @Query("SELECT * FROM skill_workflows WHERE workflowId = :workflowId LIMIT 1")
+    suspend fun getById(workflowId: String): SkillWorkflowEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(workflow: SkillWorkflowEntity)
+
+    @Query("DELETE FROM skill_workflows WHERE workflowId = :workflowId")
+    suspend fun deleteById(workflowId: String)
+}
+
+@Dao
+interface AgentSkillProfileDao {
+    @Query("SELECT * FROM agent_skill_profiles ORDER BY qualityScore DESC, successfulTasks DESC")
+    fun observeAll(): Flow<List<AgentSkillProfileEntity>>
+
+    @Query("SELECT * FROM agent_skill_profiles WHERE agentId = :agentId LIMIT 1")
+    suspend fun getByAgentId(agentId: String): AgentSkillProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(profile: AgentSkillProfileEntity)
+}
+
+@Dao
+interface SkillBenchmarkLogDao {
+    @Query("SELECT * FROM skill_benchmark_logs ORDER BY createdAtMs DESC LIMIT 120")
+    fun observeAll(): Flow<List<SkillBenchmarkLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: SkillBenchmarkLogEntity)
+}
+
+@Dao
+interface KnowledgeGraphDao {
+    @Query("SELECT * FROM knowledge_graph_nodes ORDER BY updatedAtMs DESC LIMIT 200")
+    fun observeAll(): Flow<List<KnowledgeGraphNodeEntity>>
+
+    @Query("SELECT * FROM knowledge_graph_nodes ORDER BY updatedAtMs DESC")
+    suspend fun getAllOnce(): List<KnowledgeGraphNodeEntity>
+
+    @Query("SELECT * FROM knowledge_graph_nodes WHERE nodeId = :nodeId LIMIT 1")
+    suspend fun getById(nodeId: String): KnowledgeGraphNodeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfMissing(nodes: List<KnowledgeGraphNodeEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(node: KnowledgeGraphNodeEntity)
+
+    @Query("DELETE FROM knowledge_graph_nodes WHERE nodeId = :nodeId")
+    suspend fun deleteById(nodeId: String)
+}
+
+@Dao
+interface TelemetryMetricDao {
+    @Query("SELECT * FROM resource_telemetry_logs ORDER BY recordedAtMs DESC LIMIT 50")
+    fun observeRecent(): Flow<List<TelemetryMetricEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(metric: TelemetryMetricEntity)
+}
+
+@Dao
+interface LocalizationGlossaryDao {
+    @Query("SELECT * FROM localization_glossary ORDER BY languageCode ASC, sourceTerm ASC")
+    fun observeAll(): Flow<List<LocalizationGlossaryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfMissing(entries: List<LocalizationGlossaryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: LocalizationGlossaryEntity)
+}
+

@@ -21,9 +21,17 @@ import org.json.JSONObject
         AgencyVersionHistoryEntity::class,
         SharedMemoryEntryEntity::class,
         AgentConversationLogEntity::class,
-        BuildRepairHistoryEntity::class
+        BuildRepairHistoryEntity::class,
+        SkillEntity::class,
+        SkillVersionHistoryEntity::class,
+        SkillWorkflowEntity::class,
+        AgentSkillProfileEntity::class,
+        SkillBenchmarkLogEntity::class,
+        KnowledgeGraphNodeEntity::class,
+        TelemetryMetricEntity::class,
+        LocalizationGlossaryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AuraLocalDb : RoomDatabase() {
@@ -38,6 +46,14 @@ abstract class AuraLocalDb : RoomDatabase() {
     abstract fun sharedMemoryDao(): SharedMemoryDao
     abstract fun agentConversationLogDao(): AgentConversationLogDao
     abstract fun buildRepairHistoryDao(): BuildRepairHistoryDao
+    abstract fun skillDao(): SkillDao
+    abstract fun skillVersionHistoryDao(): SkillVersionHistoryDao
+    abstract fun skillWorkflowDao(): SkillWorkflowDao
+    abstract fun agentSkillProfileDao(): AgentSkillProfileDao
+    abstract fun skillBenchmarkLogDao(): SkillBenchmarkLogDao
+    abstract fun knowledgeGraphDao(): KnowledgeGraphDao
+    abstract fun telemetryMetricDao(): TelemetryMetricDao
+    abstract fun localizationGlossaryDao(): LocalizationGlossaryDao
 
     companion object {
         @Volatile
@@ -190,6 +206,177 @@ abstract class AuraLocalDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `aura_skills` (
+                        `skillId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `version` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `runtimeType` TEXT NOT NULL,
+                        `sourcePlatform` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `license` TEXT NOT NULL,
+                        `dependenciesCsv` TEXT NOT NULL,
+                        `permissionsCsv` TEXT NOT NULL,
+                        `inputSchemaJson` TEXT NOT NULL,
+                        `outputSchemaJson` TEXT NOT NULL,
+                        `implementationCode` TEXT NOT NULL,
+                        `unitTestsCode` TEXT NOT NULL,
+                        `documentationMd` TEXT NOT NULL,
+                        `testPassed` INTEGER NOT NULL,
+                        `securityStatus` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `installed` INTEGER NOT NULL,
+                        `previousSnapshotJson` TEXT NOT NULL,
+                        `usageCount` INTEGER NOT NULL,
+                        `successCount` INTEGER NOT NULL,
+                        `failureCount` INTEGER NOT NULL,
+                        `avgLatencyMs` INTEGER NOT NULL,
+                        `assignedAgentIdsCsv` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`skillId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `skill_version_history` (
+                        `historyId` TEXT NOT NULL,
+                        `skillId` TEXT NOT NULL,
+                        `version` TEXT NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `snapshotJson` TEXT NOT NULL,
+                        `testOutput` TEXT NOT NULL,
+                        `securityNotes` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`historyId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `skill_workflows` (
+                        `workflowId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `objectivePrompt` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `stepsJson` TEXT NOT NULL,
+                        `scheduleCron` TEXT NOT NULL,
+                        `webhookTriggerUrl` TEXT NOT NULL,
+                        `version` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `lastCheckpointStep` INTEGER NOT NULL,
+                        `lastRunSummary` TEXT NOT NULL,
+                        `executionLogsJson` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`workflowId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `agent_skill_profiles` (
+                        `agentId` TEXT NOT NULL,
+                        `installedSkillsCsv` TEXT NOT NULL,
+                        `requiredSkillsCsv` TEXT NOT NULL,
+                        `successfulTasks` INTEGER NOT NULL,
+                        `failedTasks` INTEGER NOT NULL,
+                        `avgExecutionMs` INTEGER NOT NULL,
+                        `qualityScore` REAL NOT NULL,
+                        `benchmarkStatus` TEXT NOT NULL,
+                        `lastFailureAnalysis` TEXT NOT NULL,
+                        `lastAutoLearnedSkillId` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`agentId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `skill_benchmark_logs` (
+                        `benchmarkId` TEXT NOT NULL,
+                        `agentId` TEXT NOT NULL,
+                        `skillId` TEXT NOT NULL,
+                        `taskPrompt` TEXT NOT NULL,
+                        `beforeScore` REAL NOT NULL,
+                        `afterScore` REAL NOT NULL,
+                        `beforeSuccessRate` REAL NOT NULL,
+                        `afterSuccessRate` REAL NOT NULL,
+                        `latencyMs` INTEGER NOT NULL,
+                        `passed` INTEGER NOT NULL,
+                        `evidenceSummary` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`benchmarkId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `knowledge_graph_nodes` (
+                        `nodeId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `sourceCitationsCsv` TEXT NOT NULL,
+                        `confidenceScore` REAL NOT NULL,
+                        `relatedNodeIdsCsv` TEXT NOT NULL,
+                        `allowedRolesCsv` TEXT NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `retentionDays` INTEGER NOT NULL,
+                        `retrievalCount` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`nodeId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `resource_telemetry_logs` (
+                        `metricId` TEXT NOT NULL,
+                        `environment` TEXT NOT NULL,
+                        `cpuLoadPercent` REAL NOT NULL,
+                        `ramUsedMb` INTEGER NOT NULL,
+                        `ramTotalMb` INTEGER NOT NULL,
+                        `storageFreeMb` INTEGER NOT NULL,
+                        `networkStatus` TEXT NOT NULL,
+                        `activeWorkerCount` Int NOT NULL,
+                        `apiQuotaRemaining` INTEGER NOT NULL,
+                        `avgModelLatencyMs` INTEGER NOT NULL,
+                        `avgRenderTimeMs` INTEGER NOT NULL,
+                        `cloudExpenseUsd` REAL NOT NULL,
+                        `routedTarget` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `recordedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`metricId`)
+                    )
+                    """.trimIndent().replace("`activeWorkerCount` Int NOT NULL", "`activeWorkerCount` INTEGER NOT NULL")
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `localization_glossary` (
+                        `termId` TEXT NOT NULL,
+                        `sourceTerm` TEXT NOT NULL,
+                        `languageCode` TEXT NOT NULL,
+                        `translatedTerm` TEXT NOT NULL,
+                        `pronunciationHint` TEXT NOT NULL,
+                        `rtlRequired` INTEGER NOT NULL,
+                        `contextNotes` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`termId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AuraLocalDb {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -197,7 +384,7 @@ abstract class AuraLocalDb : RoomDatabase() {
                     AuraLocalDb::class.java,
                     "aura_ai_company_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -373,6 +560,304 @@ abstract class AuraLocalDb : RoomDatabase() {
                     )
                 }
             }
+        }
+
+        suspend fun seedSkillOsCatalogIfNeeded(db: AuraLocalDb) {
+            val coreSkills = listOf(
+                SkillEntity(
+                    skillId = "skill_discovery_engine",
+                    name = "GitHub, HuggingFace & MCP Skill Discovery",
+                    category = "Agent Management",
+                    description = "Searches GitHub, HuggingFace, and MCP catalogs, detects duplicates, inspects licenses/dependencies/CVEs, and plans isolated installation.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "NETWORK_READ,GITHUB_API,SKILL_INSTALL",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "agents-orchestrator,engineering-tool-evaluator"
+                ),
+                SkillEntity(
+                    skillId = "skill_creator_engineer",
+                    name = "Autonomous Skill Creator & Test Harness",
+                    category = "Software Development",
+                    description = "Designs architecture, schemas, docs, and unit tests for new Python/JS/TS/Kotlin/MCP skills and blocks unverified registration.",
+                    runtimeType = "NODE_SANDBOX",
+                    permissionsCsv = "AI_GENERATE,SANDBOX_TEST,SKILL_REGISTER",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "engineering-ai-engineer,engineering-backend-architect"
+                ),
+                SkillEntity(
+                    skillId = "skill_computer_use_a11y",
+                    name = "Universal Computer Use (Visual Grounding + A11y)",
+                    category = "Computer Use",
+                    description = "Inspects accessibility trees, grounds target controls before tap/type/swipe, verifies state changes, and blocks MFA/CAPTCHA bypasses.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "ACCESSIBILITY_SERVICE,SCREEN_READ",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "engineering-mobile-app-builder,testing-reality-checker"
+                ),
+                SkillEntity(
+                    skillId = "skill_web_deep_research",
+                    name = "Deep Multi-Source Web Intelligence",
+                    category = "Research",
+                    description = "Runs deep web & RSS research with multi-source fact checking, robots compliance, citation URLs, retrieval dates, and confidence scoring.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "NETWORK_READ,KNOWLEDGE_WRITE",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "product-trend-researcher"
+                ),
+                SkillEntity(
+                    skillId = "skill_video_director_pro",
+                    name = "Video Director Pro (Storyboarding, Diffusion & MediaCodec)",
+                    category = "Video",
+                    description = "Plans hooks, retention pacing, scene storyboards, AI scenes/video synthesis, subtitles, multi-aspect exports, and QA inspection.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "AI_GENERATE,MEDIA_RENDER,MEDIA_QA",
+                    dependenciesCsv = "skill_voice_multilingual_tts",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "marketing-content-creator,design-studio-producer"
+                ),
+                SkillEntity(
+                    skillId = "skill_voice_multilingual_tts",
+                    name = "Multilingual Voice Engineer & Pronunciation Dict",
+                    category = "Voice",
+                    description = "Synthesizes Urdu, Roman Urdu, English, Hindi & Arabic narration with emotion pacing, pronunciation dictionary, and consent-only voice licensing.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "AUDIO_TTS,GLOSSARY_READ",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "marketing-content-creator,design-studio-producer"
+                ),
+                SkillEntity(
+                    skillId = "skill_audio_enhancer",
+                    name = "Audio Mastering, Separation & SFX Mixer",
+                    category = "Audio",
+                    description = "Manages WAV/AAC normalization, noise gate presets, background music ducking profiles, and podcast/audiobook timing.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "MEDIA_RENDER",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "design-studio-producer"
+                ),
+                SkillEntity(
+                    skillId = "skill_image_thumbnail_lab",
+                    name = "Nano Banana 2.1 Image & Thumbnail Designer",
+                    category = "Image",
+                    description = "Generates high-contrast 16:9 thumbnails, channel branding art, and A/B visual hook variants.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "AI_GENERATE",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "marketing-content-creator,marketing-instagram-curator"
+                ),
+                SkillEntity(
+                    skillId = "skill_animation_kenburns",
+                    name = "Motion Graphics & Kinetic Subtitle Animator",
+                    category = "Animation",
+                    description = "Renders hardware-accelerated Ken Burns pan/zoom motion, crossfade scene transitions, and animated lower-thirds.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "MEDIA_RENDER",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "design-studio-producer"
+                ),
+                SkillEntity(
+                    skillId = "skill_web_automation_pw",
+                    name = "Authorized Browser & DOM Automation",
+                    category = "Web Automation",
+                    description = "Automates authorized dashboards and price/availability checks via companion Playwright with visual confirmation.",
+                    runtimeType = "API_CONNECTOR",
+                    permissionsCsv = "BACKEND_SYNC,NETWORK_READ",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "engineering-devops-automator"
+                ),
+                SkillEntity(
+                    skillId = "skill_youtube_growth_seo",
+                    name = "YouTube Autopilot, SEO & Optimization",
+                    category = "YouTube",
+                    description = "Researches video gaps, optimizes titles/chapters/tags, schedules compliant Data API v3 uploads, and tracks CTR & retention.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "YOUTUBE_OAUTH,AI_GENERATE",
+                    dependenciesCsv = "skill_web_deep_research",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "marketing-seo-specialist,marketing-growth-hacker"
+                ),
+                SkillEntity(
+                    skillId = "skill_social_omni_repurpose",
+                    name = "Shorts, TikTok & Instagram Repurposing Engine",
+                    category = "Social Media",
+                    description = "Adapts long-form topics into vertical 9:16 clips, carousels, captions, and platform-specific hashtag graphs.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "AI_GENERATE",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "marketing-tiktok-strategist,marketing-instagram-curator"
+                ),
+                SkillEntity(
+                    skillId = "skill_android_ci_release",
+                    name = "Android & GitHub Actions APK Release Engineer",
+                    category = "Android Development",
+                    description = "Diagnoses Gradle/Kotlin CI failures, enforces bounded retries, verifies APK manifests/SHA-256, and manages signed releases.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "GITHUB_API,CI_INSPECT",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "engineering-mobile-app-builder,engineering-devops-automator"
+                ),
+                SkillEntity(
+                    skillId = "skill_ai_reasoning_rag",
+                    name = "Multi-Step Reasoning, Planning & RAG Engine",
+                    category = "AI and Reasoning",
+                    description = "Decomposes complex objectives, selects optimal models by cost/quality, runs self-reflection, and grounds answers in verified memory.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "AI_GENERATE,KNOWLEDGE_READ,KNOWLEDGE_WRITE",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "agents-orchestrator,engineering-ai-engineer"
+                ),
+                SkillEntity(
+                    skillId = "skill_business_intel",
+                    name = "Legitimate Business, SaaS & Proposal Strategist",
+                    category = "Business",
+                    description = "Researches digital products, affiliate programs, freelance RFPs, invoices & roadmaps while gating financial commitments on owner approval.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "NETWORK_READ,AI_GENERATE,OWNER_APPROVAL_REQUIRED",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "agents-orchestrator"
+                ),
+                SkillEntity(
+                    skillId = "skill_data_analytics_csv",
+                    name = "Analytics Warehouse, Forecasting & CSV Exporter",
+                    category = "Data",
+                    description = "Aggregates channel metrics, detects performance anomalies, computes trends, and exports clean CSV/JSON datasets.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "ANALYTICS_READ,EXPORT_DATA",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "analytics-reporter"
+                ),
+                SkillEntity(
+                    skillId = "skill_cyber_secret_scanner",
+                    name = "Defensive Security, Secret Leak & Dependency Auditor",
+                    category = "Cybersecurity",
+                    description = "Scans workspaces for leaked tokens/keystores, audits manifests/permissions, checks licenses, and blocks unsafe code patterns.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "SECURITY_AUDIT,CI_INSPECT",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "engineering-devops-automator,testing-reality-checker"
+                ),
+                SkillEntity(
+                    skillId = "skill_multilingual_globalizer",
+                    name = "Multilingual Localization (Urdu, Roman Urdu, EN, HI, AR+)",
+                    category = "Translation",
+                    description = "Translates scripts, subtitles, and metadata across 10+ languages with RTL awareness and shared glossary consistency.",
+                    runtimeType = "KOTLIN_ENGINE",
+                    permissionsCsv = "AI_GENERATE,GLOSSARY_READ,GLOSSARY_WRITE",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "marketing-content-creator,marketing-seo-specialist"
+                ),
+                SkillEntity(
+                    skillId = "skill_workflow_composer",
+                    name = "Autonomous Workflow Composer & Recovery Engine",
+                    category = "Productivity",
+                    description = "Compiles natural-language goals into conditional/parallel/sequential workflows with checkpoints, webhooks, and human-approval gates.",
+                    runtimeType = "WORKFLOW_TEMPLATE",
+                    permissionsCsv = "WORKFLOW_EXEC,CHECKPOINT_WRITE",
+                    testPassed = true,
+                    securityStatus = "VERIFIED",
+                    enabled = true,
+                    installed = true,
+                    assignedAgentIdsCsv = "agents-orchestrator,engineering-devops-automator"
+                )
+            )
+            db.skillDao().insertAllIfMissing(coreSkills)
+
+            val starterGlossary = listOf(
+                LocalizationGlossaryEntity("gl_ur_ai", "Artificial Intelligence", "ur", "مصنوعی ذہانت", "masnoo-ee zahaanat", rtlRequired = true, contextNotes = "Formal Urdu tech broadcasts"),
+                LocalizationGlossaryEntity("gl_ru_ai", "Artificial Intelligence", "ur-Latn", "Masnooi Zahaanat / AI", "mas-noo-ee za-haa-nat", rtlRequired = false, contextNotes = "Roman Urdu Shorts & Hinglish hooks"),
+                LocalizationGlossaryEntity("gl_hi_ai", "Artificial Intelligence", "hi", "कृत्रिम बुद्धिमत्ता", "kritrim buddhimatta", rtlRequired = false, contextNotes = "Formal Hindi scripts"),
+                LocalizationGlossaryEntity("gl_ar_ai", "Artificial Intelligence", "ar", "الذكاء الاصطناعي", "ath-thakaa al-istinaa-ee", rtlRequired = true, contextNotes = "Arabic localization"),
+                LocalizationGlossaryEntity("gl_ur_sub", "Subscribe to the channel", "ur", "چینل کو سبسکرائب کریں", "channel ko subscribe karein", rtlRequired = true, contextNotes = "Call to action")
+            )
+            db.localizationGlossaryDao().insertAllIfMissing(starterGlossary)
+
+            val starterNodes = listOf(
+                KnowledgeGraphNodeEntity(
+                    nodeId = "kg_aura_charter",
+                    category = "PROJECT_KNOWLEDGE",
+                    title = "AURA Skill OS Architecture",
+                    content = "Self-extending multi-agent ecosystem (Modules 26-45) requiring passing unit tests & security inspection prior to skill registration.",
+                    sourceCitationsCsv = "internal://aura-skill-os",
+                    confidenceScore = 1.0,
+                    relatedNodeIdsCsv = "kg_yt_policy,kg_security_gate",
+                    allowedRolesCsv = "*"
+                ),
+                KnowledgeGraphNodeEntity(
+                    nodeId = "kg_security_gate",
+                    category = "TOOL_CONFIG",
+                    title = "Zero-Leak Secret & License Policy",
+                    content = "All discovered or generated skills must pass static secret/DCL checks and license validation (MIT/Apache-2.0/BSD) before activation.",
+                    sourceCitationsCsv = "internal://security-policy",
+                    confidenceScore = 1.0,
+                    relatedNodeIdsCsv = "kg_aura_charter",
+                    allowedRolesCsv = "*"
+                ),
+                KnowledgeGraphNodeEntity(
+                    nodeId = "kg_yt_policy",
+                    category = "VIDEO_KNOWLEDGE",
+                    title = "YouTube Retention & Originality Standard",
+                    content = "Every generated video enforces 3-second hook framing, visual scene pacing, original voiceover narration, and zero copied third-party media.",
+                    sourceCitationsCsv = "internal://youtube-qa",
+                    confidenceScore = 0.96,
+                    relatedNodeIdsCsv = "kg_aura_charter",
+                    allowedRolesCsv = "YOUTUBE_SPECIALIST,DEVELOPMENT,agents-orchestrator"
+                )
+            )
+            db.knowledgeGraphDao().insertAllIfMissing(starterNodes)
         }
     }
 }

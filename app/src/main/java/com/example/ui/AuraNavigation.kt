@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
@@ -109,6 +110,7 @@ import com.example.ui.screens.ScreenAutomationScreen
 import com.example.ui.screens.ScriptStudioScreen
 import com.example.ui.screens.SecurityAndPermissionsScreen
 import com.example.ui.screens.SeoStudioScreen
+import com.example.ui.screens.SkillOsDashboardScreen
 import com.example.ui.screens.SystemDiagnosticsScreen
 import com.example.ui.screens.ThumbnailStudioScreen
 import com.example.ui.screens.ToolMarketplaceScreen
@@ -142,6 +144,7 @@ object AuraRoutes {
     const val DIAGNOSTICS = "diagnostics"
     const val SECURITY = "security"
     const val GITHUB = "github"
+    const val SKILL_OS = "skill_os"
 }
 
 data class AuraScreenSpec(
@@ -167,6 +170,7 @@ val AURA_20_SCREENS: List<AuraScreenSpec> = listOf(
     AuraScreenSpec(AuraRoutes.AGENTS, "20-Agent AI Network", "Agents", "Company", Icons.Filled.AccountTree),
     AuraScreenSpec(AuraRoutes.CONVERSATIONS, "Agent Conversations", "Chat", "Company", Icons.Filled.Chat),
     AuraScreenSpec(AuraRoutes.TOOLS, "Open-Source Tool Lab", "Tools", "Infrastructure", Icons.Filled.Build),
+    AuraScreenSpec(AuraRoutes.SKILL_OS, "Universal Skill OS", "Skill OS", "Infrastructure", Icons.Filled.Extension),
     AuraScreenSpec(AuraRoutes.API_KEYS, "API Key & Model Vault", "API Keys", "Infrastructure", Icons.Filled.Key),
     AuraScreenSpec(AuraRoutes.GITHUB, "GitHub CI & APK Control", "GitHub CI", "Infrastructure", Icons.Filled.Code),
     AuraScreenSpec(AuraRoutes.SCREEN_AUTO, "Screen Control & Automation", "Screen Ctrl", "Control", Icons.Filled.TouchApp),
@@ -493,6 +497,7 @@ private fun AuraDashboardShell(viewModel: AuraViewModel) {
                         composable(AuraRoutes.AGENTS) { AgentNetworkScreen(viewModel) }
                         composable(AuraRoutes.CONVERSATIONS) { AgentConversationsScreen(viewModel) }
                         composable(AuraRoutes.TOOLS) { ToolMarketplaceScreen(viewModel) }
+                        composable(AuraRoutes.SKILL_OS) { SkillOsDashboardScreen(viewModel) }
                         composable(AuraRoutes.API_KEYS) { ApiKeyCenterScreen(viewModel) }
                         composable(AuraRoutes.GITHUB) { GitHubDashboardScreen(viewModel) }
                         composable(AuraRoutes.SCREEN_AUTO) { ScreenAutomationScreen(viewModel) }

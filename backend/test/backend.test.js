@@ -206,4 +206,207 @@ test('module 19 github secret scanner blocks sensitive files and workspace inspe
   }
 });
 
+test('modules 26-45 skill os enforces test-gated creation, security scan, upgrade/rollback, agent benchmarks, checkpointed workflows, and knowledge ACLs', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-skill-os-'));
+  const skillStateFilePath = path.join(dir, 'skills.json');
+  const { server } = createAuraBackendServer({
+    stateFilePath: path.join(dir, 'queue.json'),
+    agencyStateFilePath: path.join(dir, 'agency.json'),
+    skillStateFilePath
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // 1. All 19 categories and seeded verified skills present
+    const listRes = await fetch(`${base}/api/skills`);
+    assert.equal(listRes.status, 200);
+    const listBody = await listRes.json();
+    assert.equal(listBody.categories.length, 19);
+    assert.ok(listBody.count >= 3);
+
+    // 2. Skill discovery & duplicate detection
+    const discRes = await fetch(`${base}/api/skills/discover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'research' })
+    });
+    assert.equal(discRes.status, 200);
+    const discBody = await discRes.json();
+    assert.ok(discBody.candidates.some((c) => c.sourcePlatform === 'MCP'));
+    assert.ok(discBody.candidates.some((c) => c.duplicate === true));
+
+    // 3. Security gate blocks malicious / leaked token / DCL skill creation
+    const unsafeRes = await fetch(`${base}/api/skills/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Unsafe Skill',
+        implementationCode: 'function run() { return DexClassLoader("evil.dex"); }',
+        unitTestsCode: 'run();'
+      })
+    });
+    assert.equal(unsafeRes.status, 403);
+
+    // 4. Module 27 gate: Failing unit tests prevent registration
+    const failingTestRes = await fetch(`${base}/api/skills/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        skillId: 'skill_broken_test',
+        name: 'Broken Math',
+        implementationCode: 'function run(i) { return { sum: (i.a || 0) - (i.b || 0) }; }',
+        unitTestsCode: 'if (run({ a: 2, b: 3 }).sum !== 5) throw new Error("Expected 5");'
+      })
+    });
+    assert.equal(failingTestRes.status, 422);
+    const afterFailList = await (await fetch(`${base}/api/skills`)).json();
+    assert.equal(afterFailList.skills.some((s) => s.skillId === 'skill_broken_test'), false);
+
+    // 5. Verified skill creation -> install -> agent ACL execution -> upgrade -> rollback
+    const createOkRes = await fetch(`${base}/api/skills/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        skillId: 'skill_custom_roi',
+        name: 'Channel ROI Calculator',
+        category: 'Business',
+        implementationCode: 'function run(i) { const rev = Number(i.rev || 0), cost = Number(i.cost || 0); return { profit: rev - cost }; }',
+        unitTestsCode: 'if (run({ rev: 100, cost: 40 }).profit !== 60) throw new Error("ROI mismatch");',
+        autoInstall: false,
+        assignedAgentIds: ['analytics-reporter']
+      })
+    });
+    assert.equal(createOkRes.status, 201);
+
+    const installRes = await fetch(`${base}/api/skills/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skillId: 'skill_custom_roi', assignedAgentIds: ['analytics-reporter'] })
+    });
+    assert.equal(installRes.status, 200);
+
+    const allowedExec = await fetch(`${base}/api/skills/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skillId: 'skill_custom_roi', agentId: 'analytics-reporter', input: { rev: 250, cost: 50 } })
+    });
+    assert.equal(allowedExec.status, 200);
+    assert.equal((await allowedExec.json()).output.profit, 200);
+
+    const deniedExec = await fetch(`${base}/api/skills/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skillId: 'skill_custom_roi', agentId: 'unauthorized-agent', input: { rev: 250, cost: 50 } })
+    });
+    assert.equal(deniedExec.status, 403);
+
+    const upgRes = await fetch(`${base}/api/skills/upgrade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        skillId: 'skill_custom_roi',
+        implementationCode: 'function run(i) { const rev = Number(i.rev || 0), cost = Number(i.cost || 0); return { profit: rev - cost, margin: rev > 0 ? (rev - cost) / rev : 0 }; }',
+        unitTestsCode: 'if (run({ rev: 100, cost: 25 }).margin !== 0.75) throw new Error("Margin failure");'
+      })
+    });
+    assert.equal(upgRes.status, 200);
+    assert.equal((await upgRes.json()).skill.version, '1.0.1');
+
+    const rbRes = await fetch(`${base}/api/skills/rollback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skillId: 'skill_custom_roi' })
+    });
+    assert.equal(rbRes.status, 200);
+    assert.equal((await rbRes.json()).skill.version, '1.0.0');
+
+    // 6. Module 44 failure-driven skill learning & benchmark uplift
+    const benchRes = await fetch(`${base}/api/agents/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agentId: 'engineering-ai-engineer',
+        taskPrompt: 'Synthesize weekly competitor gap matrix',
+        simulateMissingSkill: true
+      })
+    });
+    assert.equal(benchRes.status, 200);
+    const benchBody = await benchRes.json();
+    assert.equal(benchBody.ok, true);
+    assert.ok(benchBody.benchmark.afterScore > benchBody.benchmark.beforeScore);
+    assert.ok(benchBody.benchmark.learnedSkillId.length > 0);
+
+    // 7. Module 41 Human approval gate + checkpoint persistence across server restart
+    const composeRes = await fetch(`${base}/api/workflows/compose`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Research & Monetization Pipeline',
+        objectivePrompt: 'Evaluate YouTube shorts monetization gaps',
+        requiresApproval: true
+      })
+    });
+    assert.equal(composeRes.status, 201);
+    const wfId = (await composeRes.json()).workflow.workflowId;
+
+    const pauseRes = await fetch(`${base}/api/workflows/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workflowId: wfId, approved: false })
+    });
+    assert.equal(pauseRes.status, 200);
+    const paused = await pauseRes.json();
+    assert.equal(paused.pausedForApproval, true);
+    assert.equal(paused.workflow.lastCheckpointStep, 1);
+
+    // Restart fresh server instance reading same state file
+    server.close();
+    const { server: server2 } = createAuraBackendServer({
+      stateFilePath: path.join(dir, 'queue.json'),
+      agencyStateFilePath: path.join(dir, 'agency.json'),
+      skillStateFilePath
+    });
+    await new Promise((r) => server2.listen(0, '127.0.0.1', r));
+    const port2 = server2.address().port;
+    try {
+      const resumeRes = await fetch(`http://127.0.0.1:${port2}/api/workflows/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workflowId: wfId, resumeFromCheckpoint: true, approved: true })
+      });
+      assert.equal(resumeRes.status, 200);
+      const completed = await resumeRes.json();
+      assert.equal(completed.workflow.status, 'COMPLETED');
+      assert.equal(completed.workflow.logs.length, 3); // step1 complete + pause + step2 complete
+
+      // 8. Knowledge graph ACLs & live resource telemetry
+      await fetch(`http://127.0.0.1:${port2}/api/memory/knowledge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Private Pricing Playbook',
+          content: 'Enterprise sponsor rate floor is $2500.',
+          allowedRoles: ['OWNER', 'analytics-reporter']
+        })
+      });
+      const devSearch = await (await fetch(`http://127.0.0.1:${port2}/api/memory/knowledge?requesterId=analytics-reporter&query=Pricing`)).json();
+      assert.equal(devSearch.count, 1);
+      const deniedSearch = await (await fetch(`http://127.0.0.1:${port2}/api/memory/knowledge?requesterId=external-guest&query=Pricing`)).json();
+      assert.equal(deniedSearch.count, 0);
+
+      const telRes = await fetch(`http://127.0.0.1:${port2}/api/resources/telemetry`);
+      assert.equal(telRes.status, 200);
+      const telBody = await telRes.json();
+      assert.ok(telBody.cpuCores >= 1);
+      assert.ok(telBody.ramTotalMb > 0);
+    } finally {
+      server2.close();
+    }
+  } finally {
+    server.close();
+  }
+});
+
+
 

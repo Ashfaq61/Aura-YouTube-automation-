@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { PersistentJobQueue } from './queueStore.js';
 import { routeWithFallback } from './providerRouter.js';
 import { AgencyRuntimeStore } from './agencyEngine.js';
+import { SkillOsStore, SKILL_CATEGORIES } from './skillOsEngine.js';
 import { inspectGitWorkspace, runBackendTestGate, commitAndPushWithVerification, scanFilesForSecrets } from './gitOps.js';
 
 const execFileAsync = promisify(execFile);
@@ -53,10 +54,12 @@ function sendJson(res, statusCode, payload) {
 export function createAuraBackendServer({
   stateFilePath,
   agencyStateFilePath,
+  skillStateFilePath,
   bearerToken = process.env.AURA_COMPANION_TOKEN || ''
 } = {}) {
   const queue = new PersistentJobQueue(stateFilePath);
   const agency = new AgencyRuntimeStore(agencyStateFilePath);
+  const skillOs = new SkillOsStore(skillStateFilePath);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -262,13 +265,122 @@ export function createAuraBackendServer({
         return sendJson(res, pushRes.ok ? 200 : (pushRes.status || 400), pushRes);
       }
 
+      if (req.method === 'GET' && pathname === '/api/skills') {
+        const category = urlObj.searchParams.get('category') || '';
+        const installedOnly = urlObj.searchParams.get('installedOnly') === 'true';
+        const skills = skillOs.listSkills({ category, installedOnly });
+        return sendJson(res, 200, { categories: SKILL_CATEGORIES, count: skills.length, skills });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/skills/history') {
+        return sendJson(res, 200, { history: skillOs.state.skillHistory || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/discover') {
+        const body = await readJsonBody(req);
+        const candidates = skillOs.discoverSkills(body.query || '', Boolean(body.existingOnly));
+        return sendJson(res, 200, { count: candidates.length, candidates });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/create') {
+        const body = await readJsonBody(req);
+        const result = skillOs.createAndTestSkill(body);
+        return sendJson(res, result.ok ? 201 : (result.status || 422), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/install') {
+        const body = await readJsonBody(req);
+        const result = skillOs.installSkill(body.skillId, body.assignedAgentIds || null);
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/toggle') {
+        const body = await readJsonBody(req);
+        const result = skillOs.toggleSkill(body.skillId, body.enabled);
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/upgrade') {
+        const body = await readJsonBody(req);
+        const result = skillOs.upgradeSkill(body.skillId, body);
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/rollback') {
+        const body = await readJsonBody(req);
+        const result = skillOs.rollbackSkill(body.skillId);
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/skills/execute') {
+        if (queue.isEmergencyStopped()) return sendJson(res, 423, { error: 'EMERGENCY_STOP_ACTIVE' });
+        const body = await readJsonBody(req);
+        const result = skillOs.executeSkill({
+          skillId: body.skillId,
+          agentId: body.agentId || 'OWNER',
+          input: body.input || {}
+        });
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/workflows') {
+        return sendJson(res, 200, { workflows: skillOs.state.workflows || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workflows/compose') {
+        const body = await readJsonBody(req);
+        const wf = skillOs.composeWorkflow(body);
+        return sendJson(res, 201, { workflow: wf });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workflows/execute') {
+        if (queue.isEmergencyStopped()) return sendJson(res, 423, { error: 'EMERGENCY_STOP_ACTIVE' });
+        const body = await readJsonBody(req);
+        const result = skillOs.executeWorkflow(body.workflowId, {
+          resumeFromCheckpoint: body.resumeFromCheckpoint !== false,
+          approved: Boolean(body.approved)
+        });
+        return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agents/skill-profiles') {
+        return sendJson(res, 200, { profiles: Object.values(skillOs.state.agentProfiles || {}) });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/agents/benchmarks') {
+        return sendJson(res, 200, { benchmarks: skillOs.state.benchmarks || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/agents/benchmark') {
+        const body = await readJsonBody(req);
+        const result = skillOs.benchmarkAndLearn(body);
+        return sendJson(res, result.ok ? 200 : 422, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/memory/knowledge') {
+        const requesterId = urlObj.searchParams.get('requesterId') || 'OWNER';
+        const q = urlObj.searchParams.get('query') || '';
+        const nodes = skillOs.searchKnowledge(requesterId, q);
+        return sendJson(res, 200, { count: nodes.length, nodes });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/memory/knowledge') {
+        const body = await readJsonBody(req);
+        const result = skillOs.upsertKnowledgeNode(body.requesterId || 'OWNER', body);
+        return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/resources/telemetry') {
+        return sendJson(res, 200, skillOs.getResourceTelemetry());
+      }
+
       return sendJson(res, 404, { error: 'Route not found' });
     } catch (err) {
       return sendJson(res, 500, { error: err?.message || 'Internal error' });
     }
   });
 
-  return { server, queue, agency };
+  return { server, queue, agency, skillOs };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

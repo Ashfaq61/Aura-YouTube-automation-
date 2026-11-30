@@ -1,0 +1,95 @@
+{
+  "skills": [
+    {
+      "skillId": "skill_web_deep_research",
+      "name": "Deep Multi-Source Web Intelligence",
+      "category": "Research",
+      "version": "1.0.0",
+      "author": "AURA Skill OS",
+      "description": "Extracts sources with retrieval timestamps, citation links, and confidence scoring.",
+      "runtimeType": "NODE_SANDBOX",
+      "license": "MIT",
+      "dependencies": [],
+      "permissions": [
+        "NETWORK_READ",
+        "KNOWLEDGE_WRITE"
+      ],
+      "testPassed": true,
+      "securityStatus": "VERIFIED",
+      "enabled": true,
+      "installed": true,
+      "assignedAgentIds": [
+        "product-trend-researcher"
+      ],
+      "implementationCode": "function run(input) { return { topic: input.topic || \"AI\", confidence: 0.92, retrievedAt: new Date().toISOString() }; }",
+      "unitTestsCode": "const out = run({ topic: \"Robotics\" }); if (!out.topic || out.confidence <= 0) throw new Error(\"Missing topic\");",
+      "usageCount": 0,
+      "successCount": 0,
+      "failureCount": 0,
+      "previousSnapshots": []
+    },
+    {
+      "skillId": "skill_cyber_secret_scanner",
+      "name": "Defensive Security & Secret Leak Auditor",
+      "category": "Cybersecurity",
+      "version": "1.0.0",
+      "author": "AURA Skill OS",
+      "description": "Scans code/configs for exposed secrets, restricted licenses, and unsafe patterns.",
+      "runtimeType": "NODE_SANDBOX",
+      "license": "MIT",
+      "dependencies": [],
+      "permissions": [
+        "SECURITY_AUDIT",
+        "CI_INSPECT"
+      ],
+      "testPassed": true,
+      "securityStatus": "VERIFIED",
+      "enabled": true,
+      "installed": true,
+      "assignedAgentIds": [
+        "engineering-devops-automator",
+        "testing-reality-checker"
+      ],
+      "implementationCode": "function run(input) { const txt = String(input.code || \"\"); const clean = !/AIzaSy|ghp_|sk-/.test(txt); return { clean, scannedChars: txt.length }; }",
+      "unitTestsCode": "if (!run({ code: \"hello\" }).clean) throw new Error(\"False positive\"); if (run({ code: \"ghp_12345678901234567890\" }).clean) throw new Error(\"Missed secret\");",
+      "usageCount": 0,
+      "successCount": 0,
+      "failureCount": 0,
+      "previousSnapshots": []
+    },
+    {
+      "skillId": "skill_data_analytics_csv",
+      "name": "Analytics Warehouse & CSV/JSON Transformer",
+      "category": "Data",
+      "version": "1.0.0",
+      "author": "AURA Skill OS",
+      "description": "Computes summary statistics, anomaly flags, and JSON/CSV exports.",
+      "runtimeType": "NODE_SANDBOX",
+      "license": "MIT",
+      "dependencies": [],
+      "permissions": [
+        "ANALYTICS_READ",
+        "EXPORT_DATA"
+      ],
+      "testPassed": true,
+      "securityStatus": "VERIFIED",
+      "enabled": true,
+      "installed": true,
+      "assignedAgentIds": [
+        "analytics-reporter"
+      ],
+      "implementationCode": "function run(input) { const nums = Array.isArray(input.values) ? input.values.map(Number) : [10, 20]; const sum = nums.reduce((a,b)=>a+b,0); return { count: nums.length, sum, avg: nums.length ? sum / nums.length : 0 }; }",
+      "unitTestsCode": "const r = run({ values: [4, 6] }); if (r.avg !== 5 || r.sum !== 10) throw new Error(\"Math failure\");",
+      "usageCount": 0,
+      "successCount": 0,
+      "failureCount": 0,
+      "previousSnapshots": []
+    }
+  ],
+  "skillHistory": [],
+  "workflows": [],
+  "agentProfiles": {},
+  "benchmarks": [],
+  "knowledgeNodes": [],
+  "emergencyStop": false
+}

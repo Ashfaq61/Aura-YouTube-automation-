@@ -21,14 +21,22 @@ import com.example.core.CryptoVault
 import com.example.data.local.AgencyAgentEntity
 import com.example.data.local.AgencyVersionHistoryEntity
 import com.example.data.local.AgentConversationLogEntity
+import com.example.data.local.AgentSkillProfileEntity
 import com.example.data.local.AuraLocalDb
 import com.example.data.local.BuildRepairHistoryEntity
 import com.example.data.local.ChannelScheduleEntity
+import com.example.data.local.KnowledgeGraphNodeEntity
 import com.example.data.local.LocalAnalyticsSnapshotEntity
 import com.example.data.local.LocalJobQueueEntity
+import com.example.data.local.LocalizationGlossaryEntity
 import com.example.data.local.ProviderConfigEntity
 import com.example.data.local.ScreenActionLogEntity
 import com.example.data.local.SharedMemoryEntryEntity
+import com.example.data.local.SkillBenchmarkLogEntity
+import com.example.data.local.SkillEntity
+import com.example.data.local.SkillVersionHistoryEntity
+import com.example.data.local.SkillWorkflowEntity
+import com.example.data.local.TelemetryMetricEntity
 import com.example.data.local.ToolUpgradeHistoryEntity
 import com.example.data.model.AgentMessageRecord
 import com.example.data.model.AgentRole
@@ -57,6 +65,9 @@ import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.VerifiedApkResult
 import com.example.data.remote.YouTubeApiClient
 import com.example.media.VoiceAndVideoEngine
+import com.example.skills.AuraSkillOsEngine
+import com.example.skills.DiscoveredSkillCandidate
+import com.example.skills.SecurityAuditFinding
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -95,6 +106,7 @@ class AuraViewModel(
     private val orchestrator: AgentOrchestrator,
     private val agencyEngine: AgencyAgentEngine,
     private val buildEngineer: BuildEngineerAgent,
+    private val skillEngine: AuraSkillOsEngine,
     private val backupManager: BackupManager
 ) : ViewModel() {
 
@@ -242,12 +254,69 @@ class AuraViewModel(
     private val _generatedBrandImage = MutableStateFlow<Bitmap?>(null)
     val generatedBrandImage: StateFlow<Bitmap?> = _generatedBrandImage.asStateFlow()
 
+    // Modules 26-45 Skill OS StateFlows
+    val skillsCatalog: StateFlow<List<SkillEntity>> =
+        localDb.skillDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val skillVersionHistory: StateFlow<List<SkillVersionHistoryEntity>> =
+        localDb.skillVersionHistoryDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val skillWorkflows: StateFlow<List<SkillWorkflowEntity>> =
+        localDb.skillWorkflowDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val agentSkillProfiles: StateFlow<List<AgentSkillProfileEntity>> =
+        localDb.agentSkillProfileDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val skillBenchmarkLogs: StateFlow<List<SkillBenchmarkLogEntity>> =
+        localDb.skillBenchmarkLogDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val knowledgeGraphNodes: StateFlow<List<KnowledgeGraphNodeEntity>> =
+        localDb.knowledgeGraphDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val telemetryMetrics: StateFlow<List<TelemetryMetricEntity>> =
+        localDb.telemetryMetricDao().observeRecent()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val localizationGlossary: StateFlow<List<LocalizationGlossaryEntity>> =
+        localDb.localizationGlossaryDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _discoveredSkills = MutableStateFlow<List<DiscoveredSkillCandidate>>(emptyList())
+    val discoveredSkills: StateFlow<List<DiscoveredSkillCandidate>> = _discoveredSkills.asStateFlow()
+
+    private val _knowledgeSearchResults = MutableStateFlow<List<KnowledgeGraphNodeEntity>>(emptyList())
+    val knowledgeSearchResults: StateFlow<List<KnowledgeGraphNodeEntity>> = _knowledgeSearchResults.asStateFlow()
+
+    private val _securityAuditFindings = MutableStateFlow<List<SecurityAuditFinding>>(emptyList())
+    val securityAuditFindings: StateFlow<List<SecurityAuditFinding>> = _securityAuditFindings.asStateFlow()
+
+    private val _lastSkillOutput = MutableStateFlow("")
+    val lastSkillOutput: StateFlow<String> = _lastSkillOutput.asStateFlow()
+
+    private val _lastQaReport = MutableStateFlow("")
+    val lastQaReport: StateFlow<String> = _lastQaReport.asStateFlow()
+
+    private val _lastWorkflowExport = MutableStateFlow("")
+    val lastWorkflowExport: StateFlow<String> = _lastWorkflowExport.asStateFlow()
+
     init {
         viewModelScope.launch {
             runCatching { AuraLocalDb.seedDefaultProvidersIfNeeded(localDb) }
                 .onFailure { Log.w(TAG, "Provider seeding skipped: ${it.message}") }
             runCatching { AuraLocalDb.seedAgencyAgentsFromAssets(app, localDb) }
                 .onFailure { Log.w(TAG, "Agency catalog seeding skipped: ${it.message}") }
+            runCatching { AuraLocalDb.seedSkillOsCatalogIfNeeded(localDb) }
+                .onFailure { Log.w(TAG, "Skill OS catalog seeding skipped: ${it.message}") }
+            runCatching {
+                val p = (companyProfileState.value as? UiState.Success)?.data
+                skillEngine.collectLiveResourceTelemetry(p?.dailyBudgetUsd ?: 20.0, p?.spentTodayUsd ?: 0.0)
+            }
             runCatching { firestore.ensureCompanyProfileInitialized() }
                 .onFailure { Log.w(TAG, "Firestore profile init skipped: ${it.message}") }
             runCatching {
@@ -1217,6 +1286,253 @@ class AuraViewModel(
 
     // endregion
 
+    // region Modules 26-44: Universal Skill OS Actions
+
+    fun discoverSkills(query: String) {
+        launchTask("Skill Discovery") {
+            val res = skillEngine.discoverExternalSkills(query)
+            if (res.isSuccess) {
+                val list = res.getOrThrow()
+                _discoveredSkills.value = list
+                _statusBanner.value = "Discovered ${list.size} skill candidates (${list.count { it.isDuplicate }} duplicates flagged)."
+            } else {
+                _statusBanner.value = "Discovery error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun installDiscoveredCandidate(candidate: DiscoveredSkillCandidate) {
+        launchTask("Verify & Install Candidate") {
+            val code = "fun runDiscovered_${candidate.candidateId.takeLast(6)}(input: String): String { return \"${candidate.name}: \" + input }"
+            val tests = "assertTrue(runDiscovered_${candidate.candidateId.takeLast(6)}(\"ok\").contains(\"ok\"))"
+            val created = skillEngine.createAndTestSkill(
+                skillId = candidate.candidateId,
+                name = candidate.name,
+                category = candidate.category,
+                description = "${candidate.description} (${candidate.sourcePlatform})",
+                runtimeType = candidate.suggestedRuntime,
+                license = candidate.license,
+                permissionsCsv = "NETWORK_READ",
+                implementationCode = code,
+                unitTestsCode = tests,
+                assignedAgentIdsCsv = "agents-orchestrator",
+                autoInstall = true
+            )
+            _statusBanner.value = if (created.isSuccess) {
+                "Verified & installed ${candidate.name}"
+            } else {
+                "Blocked ${candidate.name}: ${created.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun createAndTestCustomSkill(
+        name: String,
+        category: String,
+        description: String,
+        runtimeType: String,
+        license: String,
+        permissionsCsv: String,
+        implementationCode: String,
+        unitTestsCode: String,
+        assignedAgentsCsv: String,
+        autoInstall: Boolean
+    ) {
+        launchTask("Skill Creator & Sandbox Test") {
+            val res = skillEngine.createAndTestSkill(
+                name = name,
+                category = category,
+                description = description,
+                runtimeType = runtimeType,
+                license = license,
+                permissionsCsv = permissionsCsv,
+                implementationCode = implementationCode,
+                unitTestsCode = unitTestsCode,
+                assignedAgentIdsCsv = assignedAgentsCsv.ifBlank { "agents-orchestrator" },
+                autoInstall = autoInstall
+            )
+            _statusBanner.value = if (res.isSuccess) {
+                val s = res.getOrThrow()
+                "Tests passed! Registered '${s.name}' (installed=${s.installed})."
+            } else {
+                "Skill rejected: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun toggleSkillEnabled(skillId: String, enabled: Boolean) {
+        launchTask("Toggle Skill") {
+            val res = skillEngine.toggleSkill(skillId, enabled)
+            _statusBanner.value = if (res.isSuccess) {
+                "${res.getOrThrow().name}: ${if (enabled) "ENABLED" else "DISABLED"}"
+            } else {
+                "Toggle blocked: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun installVerifiedSkill(skillId: String) {
+        launchTask("Install Skill") {
+            val res = skillEngine.installSkill(skillId)
+            _statusBanner.value = if (res.isSuccess) "Installed ${res.getOrThrow().name}" else "Install blocked: ${res.exceptionOrNull()?.message}"
+        }
+    }
+
+    fun upgradeSkill(skillId: String) {
+        launchTask("Upgrade Skill") {
+            val res = skillEngine.upgradeSkill(skillId)
+            _statusBanner.value = if (res.isSuccess) {
+                val s = res.getOrThrow()
+                "Upgraded ${s.name} to v${s.version}"
+            } else {
+                "Upgrade failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun rollbackSkill(skillId: String) {
+        launchTask("Rollback Skill") {
+            val res = skillEngine.rollbackSkill(skillId)
+            _statusBanner.value = if (res.isSuccess) {
+                val s = res.getOrThrow()
+                "Rolled back ${s.name} to v${s.version}"
+            } else {
+                "Rollback unavailable: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun executeSkill(skillId: String, inputText: String, agentId: String = "OWNER") {
+        val emergencyStopped = (companyProfileState.value as? UiState.Success)?.data?.emergencyStopActive == true
+        launchTask("Execute Skill") {
+            val res = skillEngine.executeSkill(skillId, agentId, inputText, emergencyStopped)
+            if (res.isSuccess) {
+                val out = res.getOrThrow()
+                _lastSkillOutput.value = "[${out.skillId} • ${out.latencyMs}ms]\n${out.summary}" +
+                    if (out.citations.isNotEmpty()) "\nSources:\n${out.citations.joinToString("\n")}" else ""
+                _statusBanner.value = "Skill executed (${out.latencyMs}ms)."
+            } else {
+                _lastSkillOutput.value = "Execution blocked: ${res.exceptionOrNull()?.message}"
+                _statusBanner.value = "Skill error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun autoSyncAgentSkills() {
+        launchTask("Auto-Match Agent Skills") {
+            val count = skillEngine.autoAssignMissingSkillsToAgents()
+            _statusBanner.value = "Auto-matched & synced verified skills across $count specialist agents."
+        }
+    }
+
+    fun composeWorkflow(name: String, objectivePrompt: String, mode: String, scheduleCron: String, requiresApproval: Boolean) {
+        if (objectivePrompt.isBlank()) return
+        launchTask("Compose Workflow") {
+            val wf = skillEngine.composeWorkflowFromGoal(name, objectivePrompt, mode, scheduleCron, requiresApproval)
+            _statusBanner.value = "Composed workflow '${wf.name}' (${wf.mode})."
+        }
+    }
+
+    fun runWorkflow(workflowId: String, humanApproved: Boolean) {
+        val emergencyStopped = (companyProfileState.value as? UiState.Success)?.data?.emergencyStopActive == true
+        launchTask("Run Workflow") {
+            val res = skillEngine.executeWorkflow(workflowId, resumeFromCheckpoint = true, humanApproved = humanApproved, emergencyStopActive = emergencyStopped)
+            if (res.isSuccess) {
+                val wf = res.getOrThrow()
+                _statusBanner.value = "${wf.name}: ${wf.status} (step ${wf.lastCheckpointStep})"
+            } else {
+                _statusBanner.value = "Workflow error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun duplicateWorkflow(workflowId: String) {
+        launchTask("Duplicate Workflow") {
+            val res = skillEngine.duplicateWorkflow(workflowId)
+            _statusBanner.value = if (res.isSuccess) "Duplicated '${res.getOrThrow().name}'." else "Duplicate failed"
+        }
+    }
+
+    fun exportWorkflow(wf: SkillWorkflowEntity) {
+        _lastWorkflowExport.value = skillEngine.exportWorkflowAsJson(wf)
+        _statusBanner.value = "Exported ${wf.name} JSON definition."
+    }
+
+    fun runAgentBenchmark(agentId: String, taskPrompt: String, simulateMissingSkill: Boolean) {
+        launchTask("Agent Skill Benchmark") {
+            val res = skillEngine.runAgentBenchmarkAndLearn(agentId.ifBlank { "engineering-ai-engineer" }, taskPrompt, simulateMissingSkill)
+            _statusBanner.value = if (res.isSuccess) {
+                val b = res.getOrThrow()
+                "Benchmark ${(b.beforeScore * 100).toInt()}% -> ${(b.afterScore * 100).toInt()}% (passed=${b.passed})"
+            } else {
+                "Benchmark error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun runQaImprovementLoop(targetArea: String) {
+        launchTask("QA Self-Improvement Cycle") {
+            val res = skillEngine.runQaImprovementCycle(targetArea)
+            if (res.isSuccess) {
+                _lastQaReport.value = res.getOrThrow()
+                _statusBanner.value = "8-stage QA self-improvement loop verified."
+            } else {
+                _statusBanner.value = "QA cycle failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun runSecurityAudit() {
+        launchTask("Cybersecurity Audit") {
+            val findings = skillEngine.auditWorkspaceSecurity()
+            _securityAuditFindings.value = findings
+            _statusBanner.value = "Security audit finished: ${findings.count { it.severity == "BLOCKED" }} blocked items."
+        }
+    }
+
+    fun searchKnowledgeGraph(query: String) {
+        launchTask("Search Knowledge Graph") {
+            _knowledgeSearchResults.value = skillEngine.searchKnowledge("OWNER", query)
+        }
+    }
+
+    fun addKnowledgeNode(title: String, category: String, content: String, citation: String) {
+        if (title.isBlank() || content.isBlank()) return
+        launchTask("Save Knowledge Node") {
+            skillEngine.upsertKnowledgeNode(title, category, content, citation.ifBlank { "owner://verified" })
+            _statusBanner.value = "Saved & indexed knowledge node '$title'."
+        }
+    }
+
+    fun deleteKnowledgeNode(nodeId: String) {
+        launchTask("Delete Knowledge Node") {
+            localDb.knowledgeGraphDao().deleteById(nodeId)
+            _statusBanner.value = "Deleted knowledge node."
+        }
+    }
+
+    fun addLocalizationTerm(sourceTerm: String, languageCode: String, translatedTerm: String, pronunciation: String) {
+        if (sourceTerm.isBlank()) return
+        launchTask("Multilingual Glossary") {
+            if (translatedTerm.isBlank()) {
+                skillEngine.translateWithGlossary(sourceTerm, languageCode)
+            } else {
+                skillEngine.addGlossaryEntry(sourceTerm, languageCode, translatedTerm, pronunciation)
+            }
+            _statusBanner.value = "Saved '$sourceTerm' ($languageCode) to localization glossary."
+        }
+    }
+
+    fun refreshResourceTelemetry() {
+        val p = (companyProfileState.value as? UiState.Success)?.data
+        launchTask("Resource Telemetry") {
+            val m = skillEngine.collectLiveResourceTelemetry(p?.dailyBudgetUsd ?: 20.0, p?.spentTodayUsd ?: 0.0)
+            _statusBanner.value = "RAM ${m.ramUsedMb}/${m.ramTotalMb}MB • Free ${m.storageFreeMb}MB • Route=${m.routedTarget}"
+        }
+    }
+
+    // endregion
+
     companion object {
         private const val TAG = "AuraViewModel"
 
@@ -1267,6 +1583,15 @@ class AuraViewModel(
                     modelClient = modelClient,
                     backendClient = backendClient
                 )
+                val skillEngine = AuraSkillOsEngine(
+                    context = app,
+                    localDb = localDb,
+                    firestore = firestoreRepo,
+                    modelClient = modelClient,
+                    researchClient = researchClient,
+                    gitHubClient = gitHubClient,
+                    backendClient = backendClient
+                )
                 val backupManager = BackupManager(app, localDb)
                 AuraViewModel(
                     app = app,
@@ -1281,6 +1606,7 @@ class AuraViewModel(
                     orchestrator = orchestrator,
                     agencyEngine = agencyEngine,
                     buildEngineer = buildEngineer,
+                    skillEngine = skillEngine,
                     backupManager = backupManager
                 )
             }

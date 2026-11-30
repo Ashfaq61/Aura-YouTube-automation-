@@ -235,6 +235,50 @@ class BackendSyncClient(private val vault: CryptoVault) {
             }
         }
 
+    suspend fun postSkillOsJson(path: String, payload: JSONObject): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = getConfiguredUrl()
+        if (baseUrl.isBlank()) return@withContext Result.failure(IllegalStateException("Cloud Backend URL not configured"))
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val reqBuilder = Request.Builder()
+            .url("$baseUrl$cleanPath")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+        authHeader()?.let { reqBuilder.header("Authorization", it) }
+        try {
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("raw", raw) }
+                if (!resp.isSuccessful) {
+                    Result.failure(IllegalStateException(json.optString("error", "HTTP ${resp.code}: $raw")))
+                } else {
+                    Result.success(json)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getSkillOsJson(path: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val baseUrl = getConfiguredUrl()
+        if (baseUrl.isBlank()) return@withContext Result.failure(IllegalStateException("Cloud Backend URL not configured"))
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val reqBuilder = Request.Builder().url("$baseUrl$cleanPath").get()
+        authHeader()?.let { reqBuilder.header("Authorization", it) }
+        try {
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("raw", raw) }
+                if (!resp.isSuccessful) {
+                    Result.failure(IllegalStateException(json.optString("error", "HTTP ${resp.code}: $raw")))
+                } else {
+                    Result.success(json)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val SLOT_BACKEND_URL = "aura_cloud_backend_url"
         const val SLOT_BACKEND_TOKEN = "aura_cloud_backend_token"
