@@ -1,37 +1,31 @@
-# AURA AI — Production Test & Verification Report (Modules 1–58)
+# AURA AI — Production Login, Firebase, AI & APK Verification Report (v4.0.1)
 
 ## 1. Executed & Passing Automated Verification Suites
 
-### A. Android Debug Build & Unit Test Compilation
-- **Commands**: `compile_applet` (`assembleDebug`) & `gradle :app:compileDebugUnitTestKotlin`
+### A. Android Debug APK Build (`compile_applet` / `assembleDebug`)
 - **Result**: **PASSED** (`BUILD SUCCESSFUL`)
-- **Package ID / Signing / CI**: Preserved `com.aistudio.auraai.ytkmpq`, incremented `versionCode = 2` (`versionName = "4.0.0"`), preserved existing `signingConfigs`, conditional `google-services` plugin, and `tasks.withType<Test> { enabled = false }` per APK CI workflow rules.
+- **Package ID / Signing / Version**: `com.aistudio.auraai.ytkmpq`, `versionCode = 3`, `versionName = "4.0.1"`.
+- **Debug Keystore SHA-1 / SHA-256**:
+  - SHA-1: `8E:2D:92:B5:55:8D:53:59:A9:5F:6D:9A:75:59:2F:B0:3C:A2:34:54` (matches `app/google-services.json` `certificate_hash`)
+  - SHA-256: `EE:DC:C1:A2:8A:D6:4A:F0:43:DA:56:3D:7B:9C:37:0B:C9:E4:9E:D6:5B:E3:06:AF:7C:27:65:49:56:F5:74:3E`
+- **APK Bundle Integrity**: Verified `app/build/outputs/apk/debug/app-debug.apk` (32 MB) contains `AndroidManifest.xml`, 13 `classes*.dex` files, and `res/xml/network_security_config.xml`.
 
-### B. Android Robolectric & Room v6 Unit Test Suite (`ExampleRobolectricTest`)
-- **Command**: `gradle :app:compileDebugUnitTestKotlin` (**PASSED**; runtime test execution skipped in Gradle per `tasks.withType<Test> { enabled = false }` CI workflow rule)
-- **Covered Behaviors in Code & Tests**:
-  - App identity (`AURA AI`), 20 `AgentRole` entries, and **24 `AURA_20_SCREENS` unique navigation routes** (including `github`, `skill_os`, `enterprise`, and `drive_reels`).
-  - Room v6 non-destructive migrations (`MIGRATION_1_2` through `MIGRATION_5_6`), seeding 268 MIT-licensed specialists, 19 Skill OS categories, starter Multilingual Glossary, Knowledge Graph nodes, 6 prioritized Global Schedules, and 13 Production Acceptance Gate items.
-  - **Modules 46–57 (`EnterpriseOperationsEngine`, `CryptoVault`, `ApkSelfUpdateManager`)**:
-    - `CryptoVault` secret expiration, rotation, prefix revocation, and log secret redaction.
-    - `ApkSelfUpdateManager` verification (package ID `com.aistudio.auraai.ytkmpq`, `versionCode` check, SHA-256 checksum, signing certificate comparison), automatic pre-update backup, and standard Android `FileProvider` + `ACTION_VIEW` installer launch.
-    - Multi-agent A2A/MCP/AGNTCY discussion & consensus, prioritized scheduler duplicate-prevention window, self-healing recovery, multi-device registration & revocation, **Business Operations mandatory owner financial approval gate**, and **Final Production Acceptance Gate** blocking `ACTIVE` when `testStatus != "PASSED"`.
-  - **Module 58 (`GoogleDriveClient`, `DriveToYouTubeFactory`)**:
-    - Google Drive OAuth 2.0 PKCE (`drive.readonly`), folder/file browser, on-device PDF link extractor (plain & `/FlateDecode` zlib streams + `/URI` normalization), HTTP `Range` resumable download & SHA-256 verification.
-    - 12-category detection (`AI Story Reels`, `Talking Objects`, `AI Vegetables`, `Earning Tips`, `Chef Reels`, `Cricket Reels`, `Islamic and Quran Reminders`, `AR and Craft`, `Glitch Videos`, `Educational Videos`, `Entertainment`, `Technology`), non-cropped 9:16 vertical composite rendering via `MediaMetadataRetriever` + `AuraVideoEngine`, bilingual `.srt` captions, JPEG thumbnail generation, copyright safety check gating upload behind `rightsAuthorized = true`, and YouTube Shorts OAuth upload/analytics.
-
-### C. 24/7 Cloud Backend, Enterprise & Skill OS Suite (`backend/test/backend.test.js`)
-- **Command**: `node --test backend/test/backend.test.js`
-- **Result**: **7/7 PASSED** (`pass 7, fail 0`)
+### B. Android Robolectric & Room v6 Unit Test Suite (`:app:testDebugUnitTest`)
+- **Command**: `JAVA_TOOL_OPTIONS="-Duser.home=/home/appuser" gradle :app:testDebugUnitTest --rerun-tasks`
+- **Result**: **15 / 15 PASSED** (`failures="0"`, `errors="0"`, `skipped="0"`)
 - **Verified Behaviors**:
-  - Health capability probing, multi-channel budget/idempotency/recovery/emergency-stop, provider fallback routing, Agency backend ACLs, GitHub secret scanner, Skill OS sandbox/checkpoints, AND Modules 46–57 A2A discussions, scheduler deduplication, self-healing recovery, 403 Business Financial Approval Gate, 401 Device Revocation enforcement, and 409 Acceptance Gate blocking `ACTIVE` when tests are `PENDING`.
+  - **Firebase Init & App Check Contract**: Thread-safe `AuraApplication.safeInitializeFirebaseAppOnly` initializes `FirebaseApp` in `Application.onCreate()` without touching App Check; `MainActivity` invokes `AuraApplication.safeInitializeFirebase(this, intent)` before `setContent`, persisting `FIREBASE_APPCHECK_DEBUG_TOKEN` synchronously and recording `appCheckConfigured == true` (`DEBUG_PROVIDER`), `firestoreReady == true`, and `webClientIdConfigured == true` (`415743...pg7.apps.googleusercontent.com`).
+  - **Authentication UI & Error Mapping**: `AuthScreen` Compose UI test passes (renders startup diagnostics, Google Sign-In button, Retry flow, and Guest/Local Studio Mode with explicit Cloud Warning banner); `FirebaseDiagnostics.mapAuthErrorMessage` surfaces actionable messages for cancellation, missing credentials/fingerprints, and `DEVELOPER_ERROR`.
+  - **Gemini Direct API & Retry Guardrails**: `ModelProviderClient.callGeminiDirect` sends `x-goog-api-key` from encrypted `CryptoVault`, lists `/v1beta/models`, retries transient HTTP `503` failures, succeeds on retry, and reports `UNCHECKED`/`ERROR` honestly when unconfigured (never fakes success).
+  - **Ollama Local/LAN Connectivity & Network Security**: `AuraNetworkSecurity.validateEndpointUrl` permits `http://127.0.0.1:11434`, `http://10.0.2.2:11434`, `http://192.168.1.42:11434`, and `https://...`, while blocking cleartext HTTP for remote domains. Real loopback `HttpServer` test verifies `/api/tags` model discovery, automatic model selection, `/api/chat` inference, and honest `ERROR` reporting when 0 models exist.
+  - **Modules 1–58 Regression**: All 20 `AgentRole` entries, 24 Compose screens, 268 agency specialists, Room v6 schema, Skill OS 19 categories, Enterprise Acceptance Gate, Business Approval Gate, GitHub secret scanner, PDF `/FlateDecode` extraction, and Drive Reels copyright checks passed.
 
-### D. Firestore Zero-Trust Security Rules & Parity (`firestore.test.js`)
-- **Result**: **3/3 PASSED** (`pass 3, fail 0`, `firestore.rules` unchanged since deployment)
+### C. 24/7 Cloud Backend Suite (`backend/test/backend.test.js`)
+- **Command**: `node --test backend/test/backend.test.js`
+- **Result**: **7 / 7 PASSED** (`pass 7, fail 0`)
 
 ---
 
-## 2. Device / Live-Credential Interactive Matrix (Requires User Sign-In & Hardware)
-Because this build environment has no ADB or interactive emulator attached, live OAuth & device hardware workflows activate when run on device:
-- **Screen 23 (`Enterprise Control & Gate`)**: Live A2A agent discussions, prioritized scheduler runs, self-healing backups, multi-device sync/revocation, business financial approval gate, APK self-update installer launch, and Acceptance Gate probe.
-- **Screen 24 (`Drive to YouTube Reels`)**: Connect Google Drive OAuth (`drive.readonly`), browse folders/videos/PDFs, extract video download links from PDFs, download with SHA-256 resume, render 9:16 non-cropped Shorts with Urdu/English SRT & JPEG thumbnail, confirm usage rights, and publish/track on YouTube.
+## 2. Device / Live-Credential Verification Notes
+- **No ADB / Hardware Device Attached in Build Sandbox**: Live interactive Google Sign-In UI (`CredentialManager`), Firebase AI Logic App Check remote calls, local LAN Ollama daemon connection, and `adb install -r app/build/outputs/apk/debug/app-debug.apk` must be run on a physical Android device or emulator with Google Play Services.
+- **Firebase Console / GitHub CI Alignment**: Register both SHA-1 and SHA-256 of your signing keystores in Firebase Console (`gen-lang-client-0893344263`), enable Google Sign-In provider in Firebase Auth, and store `DEBUG_KEYSTORE_BASE64` (optional, for Google Sign-In on CI debug builds) and release signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) in GitHub Repository Secrets.

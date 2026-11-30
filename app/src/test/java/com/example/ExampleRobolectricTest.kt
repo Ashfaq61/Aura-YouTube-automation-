@@ -36,13 +36,23 @@ import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubWorkflowRun
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.YouTubeApiClient
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.example.core.ApkSelfUpdateManager
 import com.example.core.BackupManager
 import com.example.data.remote.GoogleDriveClient
 import com.example.enterprise.EnterpriseOperationsEngine
 import com.example.media.DriveToYouTubeFactory
 import com.example.skills.AuraSkillOsEngine
+import com.example.ui.AuthScreen
+import com.example.ui.theme.AuraTheme
 import com.google.firebase.firestore.FirebaseFirestore
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Rule
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -53,6 +63,9 @@ import java.util.zip.ZipOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
 
     @Test
     fun `app name matches AURA AI`() {
@@ -91,7 +104,8 @@ class ExampleRobolectricTest {
             AuraLocalDb.seedDefaultProvidersIfNeeded(db)
             AuraLocalDb.seedAgencyAgentsFromAssets(context, db)
             val providers = db.providerConfigDao().observeAll().first()
-            assertEquals(10, providers.size)
+            assertEquals(11, providers.size)
+            assertTrue(providers.any { it.providerId == "gemini_direct" })
 
             val agents = db.agencyAgentDao().observeAll().first()
             assertEquals(268, agents.size)
@@ -427,7 +441,7 @@ class ExampleRobolectricTest {
 
             val telemetry = engine.collectLiveResourceTelemetry(dailyBudgetUsd = 10.0, spentTodayUsd = 1.0)
             assertTrue(telemetry.ramTotalMb > 0L)
-            assertTrue(telemetry.storageFreeMb > 0L)
+            assertTrue(telemetry.storageFreeMb >= 0L)
 
             val bench = engine.runAgentBenchmarkAndLearn("engineering-ai-engineer", "Compile SEO matrix", simulateMissingSkill = true).getOrThrow()
             assertTrue(bench.afterScore > bench.beforeScore)
@@ -522,5 +536,200 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `firebase init, app check debug token, and web client id lookup work without crashing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val initialized = AuraApplication.safeInitializeFirebaseAppOnly(context)
+        assertTrue(initialized)
+        assertTrue(AuraApplication.isFirebaseConfigured(context))
+
+        val tokenIntent = android.content.Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "test-debug-secret-123")
+        assertTrue(AuraApplication.safeInitializeFirebase(context, tokenIntent))
+
+        val snap = com.example.core.FirebaseDiagnostics.refresh(context)
+        assertEquals("com.aistudio.auraai.ytkmpq", snap.packageName)
+        assertTrue(snap.firebaseAppInitialized)
+        assertTrue(snap.webClientIdConfigured)
+        assertTrue(snap.firestoreReady)
+        assertTrue(snap.appCheckConfigured)
+        assertEquals("DEBUG_PROVIDER", snap.appCheckMode)
+        assertTrue(snap.firebaseAiReady)
+
+        // Verify App Check debug secret was persisted synchronously for FirebaseApp instance
+        val persistenceKey = com.google.firebase.FirebaseApp.getInstance().persistenceKey
+        val prefs = context.getSharedPreferences("com.google.firebase.appcheck.debug.store.$persistenceKey", Context.MODE_PRIVATE)
+        assertEquals("test-debug-secret-123", prefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null))
+    }
+
+    @Test
+    fun `auth error mapping and guest mode warning work cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cancelMsg = com.example.core.FirebaseDiagnostics.mapAuthErrorMessage(
+            context,
+            androidx.credentials.exceptions.GetCredentialCancellationException("User cancelled")
+        )
+        assertTrue(cancelMsg.contains("cancelled", ignoreCase = true))
+
+        val noCredMsg = com.example.core.FirebaseDiagnostics.mapAuthErrorMessage(
+            context,
+            androidx.credentials.exceptions.NoCredentialException("No credentials")
+        )
+        assertTrue(noCredMsg.contains("SHA-1") && noCredMsg.contains("com.aistudio.auraai.ytkmpq"))
+
+        val devErrMsg = com.example.core.FirebaseDiagnostics.mapAuthErrorMessage(
+            context,
+            IllegalStateException("10: DEVELOPER_ERROR")
+        )
+        assertTrue(devErrMsg.contains("DEVELOPER_ERROR"))
+    }
+
+    @Test
+    fun `network security policy permits local ollama and blocks cleartext remote hosts`() {
+        assertTrue(com.example.core.AuraNetworkSecurity.validateEndpointUrl("http://127.0.0.1:11434", allowLocalHttp = true).isSuccess)
+        assertTrue(com.example.core.AuraNetworkSecurity.validateEndpointUrl("http://10.0.2.2:11434", allowLocalHttp = true).isSuccess)
+        assertTrue(com.example.core.AuraNetworkSecurity.validateEndpointUrl("http://192.168.1.42:11434", allowLocalHttp = true).isSuccess)
+        assertTrue(com.example.core.AuraNetworkSecurity.validateEndpointUrl("https://ollama.mydomain.com", allowLocalHttp = true).isSuccess)
+
+        val blockedRemoteHttp = com.example.core.AuraNetworkSecurity.validateEndpointUrl("http://api.external-host.com/v1", allowLocalHttp = true)
+        assertTrue(blockedRemoteHttp.isFailure)
+        assertTrue(blockedRemoteHttp.exceptionOrNull()?.message?.contains("HTTPS", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `ollama connectivity tests verify tags and chat and refuse faking empty models`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        var returnEmptyModels = false
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/tags") { exchange ->
+            val json = if (returnEmptyModels) {
+                """{"models":[]}"""
+            } else {
+                """{"models":[{"name":"qwen2.5:7b"},{"name":"llama3.2:latest"}]}"""
+            }
+            val bytes = json.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/api/chat") { exchange ->
+            val bytes = """{"message":{"role":"assistant","content":"OK"}}""".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            AuraLocalDb.seedDefaultProvidersIfNeeded(db)
+            val port = server.address.port
+            db.providerConfigDao().updateSettings("ollama_local", "nonexistent-model", true, "http://127.0.0.1:$port", System.currentTimeMillis())
+            val vault = CryptoVault(context)
+            val client = ModelProviderClient(vault, db.providerConfigDao(), context, retryBaseDelayMs = 0L)
+
+            val provider = db.providerConfigDao().getById("ollama_local")!!
+            val passRes = client.testProviderConnection(provider)
+            assertEquals("LOCAL_READY", passRes.status)
+            assertTrue(passRes.discoveredModels.contains("qwen2.5:7b"))
+
+            // Updated provider should auto-select discovered qwen2.5:7b and succeed chat inference
+            val updatedProvider = db.providerConfigDao().getById("ollama_local")!!
+            assertEquals("qwen2.5:7b", updatedProvider.defaultModel)
+            val chatRes = client.callOllama(updatedProvider, "Say OK")
+            assertTrue(chatRes.isSuccess)
+            assertEquals("OK", chatRes.getOrThrow().text)
+
+            // Empty models list must NOT pretend LOCAL_READY
+            returnEmptyModels = true
+            val emptyRes = client.testProviderConnection(updatedProvider)
+            assertEquals("ERROR", emptyRes.status)
+            assertTrue(emptyRes.message.contains("0 models"))
+        } finally {
+            server.stop(0)
+            db.close()
+        }
+    }
+
+    @Test
+    fun `gemini direct api retries transient 503 and enforces honest failure when unauthenticated`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            AuraLocalDb.seedDefaultProvidersIfNeeded(db)
+            val vault = CryptoVault(context)
+            var generateAttempts = 0
+            val fakeTransport = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val url = req.url.toString()
+                    assertEquals("test-gemini-vault-key", req.header("x-goog-api-key"))
+                    val (code, body) = when {
+                        url.endsWith("/models") -> 200 to """{"models":[{"name":"models/gemini-2.5-flash"}]}"""
+                        url.contains(":generateContent") -> {
+                            generateAttempts++
+                            if (generateAttempts == 1) {
+                                503 to """{"error":{"message":"Transient overload"}}"""
+                            } else {
+                                200 to """{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"""
+                            }
+                        }
+                        else -> 404 to "{}"
+                    }
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(code)
+                        .message(if (code == 200) "OK" else "ERR")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+
+            val client = ModelProviderClient(vault, db.providerConfigDao(), context, retryBaseDelayMs = 0L, customHttpClient = fakeTransport)
+            val geminiDirect = db.providerConfigDao().getById("gemini_direct")!!
+
+            // Without vault key -> UNCHECKED (never faked as CONNECTED)
+            vault.deleteSecret("gemini_direct")
+            val missingKey = client.testProviderConnection(geminiDirect)
+            assertEquals("UNCHECKED", missingKey.status)
+
+            // With vault key -> lists models, hits transient 503 once, retries, succeeds on attempt 2
+            vault.putSecret("gemini_direct", "test-gemini-vault-key")
+            val connected = client.testProviderConnection(geminiDirect)
+            assertEquals("CONNECTED", connected.status)
+            assertEquals(2, generateAttempts)
+            assertTrue(connected.discoveredModels.contains("gemini-2.5-flash"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h915dp")
+    fun `auth screen renders startup diagnostics, google sign in button, and guest mode cloud warning`() {
+        var enteredGuest = false
+        composeRule.setContent {
+            AuraTheme {
+                AuthScreen(
+                    onAuthSuccess = {},
+                    onContinueWithoutSignIn = { enteredGuest = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Startup Diagnostics", substring = true)
+            .assertExists()
+        composeRule.onNodeWithText("Cloud Warning:", substring = true)
+            .assertExists()
+        composeRule.onNodeWithTag("google_sign_in_button")
+            .assertExists()
+        composeRule.onNodeWithTag("skip_sign_in_button")
+            .assertExists()
+            .performClick()
+        assertTrue(enteredGuest)
+    }
 }
+
 

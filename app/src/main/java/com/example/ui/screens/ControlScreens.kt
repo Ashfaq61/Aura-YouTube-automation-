@@ -285,8 +285,17 @@ fun SystemDiagnosticsScreen(viewModel: AuraViewModel) {
             )
         }
         item {
+            val diag by com.example.core.FirebaseDiagnostics.state.collectAsStateWithLifecycle()
+            val context = LocalContext.current
             StudioCard {
-                Text("Device & Engine Health", style = MaterialTheme.typography.titleMedium)
+                Text("Device, Firebase & Engine Health", style = MaterialTheme.typography.titleMedium)
+                Text("Package ID: ${diag.packageName.ifBlank { context.packageName }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text("FirebaseApp: ${if (diag.firebaseAppInitialized) "INITIALIZED (${diag.firebaseProjectId})" else "NOT INITIALIZED"}", style = MaterialTheme.typography.bodySmall)
+                Text("Firebase App Check: ${diag.appCheckMode} • Firestore DB: ${if (diag.firestoreReady) "READY" else "OFFLINE/LOCAL"}", style = MaterialTheme.typography.bodySmall)
+                Text("Google Auth Client: ${if (diag.webClientIdConfigured) diag.webClientIdPreview else "Missing default_web_client_id"} • Signed In: ${diag.authSignedIn}", style = MaterialTheme.typography.bodySmall)
+                if (diag.lastInitError.isNotBlank()) {
+                    Text("Init Note: ${diag.lastInitError}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
                 Text("Android SDK: ${Build.VERSION.SDK_INT} (${Build.MODEL})", style = MaterialTheme.typography.bodySmall)
                 Text("Video Renderer: MediaCodec H.264 + AAC Muxer (On-Device)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 Text("Providers Healthy: ${providers.count { it.lastStatus in setOf("CONNECTED", "BUILT_IN", "LOCAL_READY") }} / ${providers.size}", style = MaterialTheme.typography.bodySmall)
@@ -345,7 +354,11 @@ fun SystemDiagnosticsScreen(viewModel: AuraViewModel) {
 }
 
 @Composable
-fun SecurityAndPermissionsScreen(viewModel: AuraViewModel) {
+fun SecurityAndPermissionsScreen(
+    viewModel: AuraViewModel,
+    isGuestMode: Boolean = false,
+    onSignedOut: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) {
@@ -383,13 +396,23 @@ fun SecurityAndPermissionsScreen(viewModel: AuraViewModel) {
             StudioCard {
                 Text("Owner Workspace Account", style = MaterialTheme.typography.titleMedium)
                 Text("Signed in UID: ${viewModel.currentUserId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                Text("Email: ${profile?.email ?: "Authenticated"}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (isGuestMode) "Mode: Local Guest Studio (Cloud Firestore sync disabled)" else "Email: ${profile?.email ?: "Authenticated"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 OutlinedButton(
-                    onClick = { signOutUser(credentialManager, scope) },
+                    onClick = {
+                        signOutUser(
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            context = context,
+                            onSignOutComplete = onSignedOut
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button")
                 ) {
                     Icon(Icons.Filled.Logout, contentDescription = null)
-                    Text("  Sign Out of Google Workspace")
+                    Text(if (isGuestMode) "  Switch to Google Sign-In" else "  Sign Out of Google Workspace")
                 }
             }
         }

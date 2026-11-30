@@ -1,6 +1,7 @@
 package com.example.core
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -24,24 +25,35 @@ class CryptoVault(context: Context) {
     )
 
     private fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
-        if (existing != null) return existing.secretKey
+        try {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+            if (existing != null) return existing.secretKey
 
-        val keyGenerator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            ANDROID_KEYSTORE
-        )
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
+            val keyGenerator = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES,
+                ANDROID_KEYSTORE
+            )
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGenerator.init(spec)
+            return keyGenerator.generateKey()
+        } catch (e: Exception) {
+            if ("robolectric".equals(Build.FINGERPRINT, ignoreCase = true)) {
+                return robolectricFallbackKey ?: synchronized(CryptoVault::class.java) {
+                    robolectricFallbackKey ?: KeyGenerator.getInstance("AES").apply {
+                        init(256)
+                    }.generateKey().also { robolectricFallbackKey = it }
+                }
+            }
+            throw e
+        }
     }
 
     fun putSecret(key: String, plaintext: String) {
@@ -141,6 +153,9 @@ class CryptoVault(context: Context) {
         private const val EXPIRY_PREFIX = "exp_"
         private const val ROTATED_AT_PREFIX = "rot_"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+        @Volatile
+        private var robolectricFallbackKey: SecretKey? = null
 
         fun redactSecretsForLogs(rawText: String): String {
             return rawText

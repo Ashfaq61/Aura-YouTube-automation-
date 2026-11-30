@@ -590,6 +590,18 @@ abstract class AuraLocalDb : RoomDatabase() {
                     lastStatus = "LOCAL_READY"
                 ),
                 ProviderConfigEntity(
+                    providerId = "gemini_direct",
+                    displayName = "Google Gemini Direct API (Optional Key)",
+                    category = "TEXT",
+                    baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                    defaultModel = "gemini-2.5-flash",
+                    availableModelsCsv = "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.5-pro",
+                    requiresApiKey = true,
+                    enabled = false,
+                    priorityOrder = 4,
+                    estimatedCostPer1kUnits = 0.0004
+                ),
+                ProviderConfigEntity(
                     providerId = "openrouter",
                     displayName = "OpenRouter Multi-Model Gateway",
                     category = "TEXT",
@@ -597,7 +609,7 @@ abstract class AuraLocalDb : RoomDatabase() {
                     defaultModel = "google/gemini-2.5-flash",
                     requiresApiKey = true,
                     enabled = true,
-                    priorityOrder = 4,
+                    priorityOrder = 5,
                     estimatedCostPer1kUnits = 0.001
                 ),
                 ProviderConfigEntity(

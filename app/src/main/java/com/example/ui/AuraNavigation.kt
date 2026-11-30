@@ -254,13 +254,26 @@ fun AuraAppRoot(
             }
         }
 
-        AuraDashboardShell(viewModel = viewModel)
+        AuraDashboardShell(
+            viewModel = viewModel,
+            isGuestMode = activeUser == null,
+            onRequestSignInOrOut = {
+                skipSignIn = false
+                currentUser = if (com.example.AuraApplication.isFirebaseConfigured(context)) {
+                    runCatching { Firebase.auth.currentUser }.getOrNull()
+                } else null
+            }
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuraDashboardShell(viewModel: AuraViewModel) {
+private fun AuraDashboardShell(
+    viewModel: AuraViewModel,
+    isGuestMode: Boolean = false,
+    onRequestSignInOrOut: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: AuraRoutes.OVERVIEW
@@ -415,6 +428,33 @@ private fun AuraDashboardShell(viewModel: AuraViewModel) {
                         if (isBusy || workflowState.running) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
+                        if (isGuestMode) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Local Guest Mode — Cloud Firestore sync requires Google Sign-In.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = onRequestSignInOrOut,
+                                        modifier = Modifier.testTag("guest_mode_sign_in_button")
+                                    ) {
+                                        Text("Sign In")
+                                    }
+                                }
+                            }
+                        }
                         if (profile?.emergencyStopActive == true) {
                             Surface(
                                 color = MaterialTheme.colorScheme.errorContainer,
@@ -514,7 +554,13 @@ private fun AuraDashboardShell(viewModel: AuraViewModel) {
                         composable(AuraRoutes.BUDGET) { BudgetManagerScreen(viewModel) }
                         composable(AuraRoutes.HISTORY) { ExecutionHistoryScreen(viewModel) }
                         composable(AuraRoutes.DIAGNOSTICS) { SystemDiagnosticsScreen(viewModel) }
-                        composable(AuraRoutes.SECURITY) { SecurityAndPermissionsScreen(viewModel) }
+                        composable(AuraRoutes.SECURITY) {
+                            SecurityAndPermissionsScreen(
+                                viewModel = viewModel,
+                                isGuestMode = isGuestMode,
+                                onSignedOut = onRequestSignInOrOut
+                            )
+                        }
                     }
                 }
             }

@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -59,8 +61,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.AuraApplication
 import com.example.R
+import com.example.core.FirebaseDiagnostics
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -74,15 +78,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-private fun lookupWebClientId(context: Context): String {
-    return try {
-        val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        if (id != 0) context.getString(id) else ""
-    } catch (_: Exception) {
-        ""
-    }
-}
-
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager?,
@@ -91,16 +86,19 @@ fun attemptAutoSignIn(
     scope: CoroutineScope
 ) {
     if (!AuraApplication.isFirebaseConfigured(context)) {
+        FirebaseDiagnostics.refresh(context)
         onUnauthenticated()
         return
     }
     val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
     if (currentUser != null) {
+        FirebaseDiagnostics.refresh(context)
         onAuthSuccess()
         return
     }
-    val webClientId = lookupWebClientId(context)
+    val webClientId = FirebaseDiagnostics.lookupWebClientId(context)
     if (webClientId.isEmpty() || credentialManager == null) {
+        FirebaseDiagnostics.refresh(context)
         onUnauthenticated()
         return
     }
@@ -123,11 +121,13 @@ fun attemptAutoSignIn(
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                FirebaseDiagnostics.refresh(context)
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.d("Auth", "Silent session restore did not auto-sign-in: ${t.message}")
             onUnauthenticated()
         }
     }
@@ -141,15 +141,15 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val webClientId = lookupWebClientId(context)
+    val webClientId = FirebaseDiagnostics.lookupWebClientId(context)
     if (webClientId.isEmpty()) {
         runCatching { Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show() }
-        onAuthError("Google Sign-In not configured")
+        onAuthError("Google Sign-In not configured: missing default_web_client_id from google-services.json.")
         return
     }
     if (!AuraApplication.isFirebaseConfigured(context) || credentialManager == null) {
         runCatching { Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show() }
-        onAuthError("Firebase is not configured in this build.")
+        onAuthError("FirebaseAuth or Google Play Credential Manager is unavailable in this build.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
@@ -158,21 +158,22 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         try {
-            val activity = context as? Activity ?: throw IllegalStateException("Activity context required for sign-in")
+            val activity = context as? Activity ?: throw IllegalStateException("Activity context required for Google Sign-In.")
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                FirebaseDiagnostics.refresh(context)
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type returned.")
+                onAuthError("Unexpected credential type returned by Google Identity Services.")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
         } catch (e: Throwable) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            onAuthError(FirebaseDiagnostics.mapAuthErrorMessage(context, e))
         }
     }
 }
@@ -180,6 +181,7 @@ fun onGoogleSignInClicked(
 fun signOutUser(
     credentialManager: CredentialManager?,
     scope: CoroutineScope,
+    context: Context? = null,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
@@ -190,6 +192,7 @@ fun signOutUser(
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
                 runCatching { Firebase.auth.signOut() }
+                context?.let { FirebaseDiagnostics.refresh(it) }
                 onSignOutComplete()
             }
         }
@@ -206,15 +209,41 @@ fun AuthScreen(
     val credentialManager = remember(context) {
         runCatching { CredentialManager.create(context) }.getOrNull()
     }
+    val diagnostics by FirebaseDiagnostics.state.collectAsStateWithLifecycle()
     val isFirebaseReady = remember(context) { AuraApplication.isFirebaseConfigured(context) }
-    val webClientId = remember(context) { lookupWebClientId(context) }
+    val webClientId = remember(context) { FirebaseDiagnostics.lookupWebClientId(context) }
     val googleSignInAvailable = isFirebaseReady && webClientId.isNotEmpty() && credentialManager != null
 
+    var isRestoringSession by remember { mutableStateOf(googleSignInAvailable) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    val triggerSignIn: () -> Unit = {
+        errorMessage = null
+        isLoading = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isLoading = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isLoading = false
+                errorMessage = msg
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isLoading = false
+                errorMessage = "Sign-in was cancelled. Tap Retry or choose a Google account."
+            }
+        )
+    }
+
     LaunchedEffect(googleSignInAvailable) {
+        FirebaseDiagnostics.refresh(context)
         if (!googleSignInAvailable) {
+            isRestoringSession = false
             runCatching {
                 Toast.makeText(context, "Google Sign-In not configured", Toast.LENGTH_SHORT).show()
             }
@@ -222,8 +251,13 @@ fun AuthScreen(
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
-                onAuthSuccess = onAuthSuccess,
-                onUnauthenticated = {},
+                onAuthSuccess = {
+                    isRestoringSession = false
+                    onAuthSuccess()
+                },
+                onUnauthenticated = {
+                    isRestoringSession = false
+                },
                 scope = scope
             )
         }
@@ -247,7 +281,7 @@ fun AuthScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(190.dp)
+                    .height(184.dp)
                     .clip(RoundedCornerShape(24.dp))
             ) {
                 Image(
@@ -294,7 +328,7 @@ fun AuthScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -303,18 +337,18 @@ fun AuthScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = if (googleSignInAvailable) "Owner Command Authorization" else "Sign-In Not Configured",
+                        text = if (googleSignInAvailable) "Owner Command Authorization" else "Google Sign-In Not Configured",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (googleSignInAvailable) {
-                            "Sign in with Google to isolate your channels, 20-agent network, encrypted API vault, production pipeline, and spending guardrails."
+                            "Sign in with Google to unlock Cloud Firestore multi-device sync, encrypted user isolation, and full 20-agent autonomy."
                         } else {
-                            "Firebase / Google Sign-In is not configured in this build (google-services.json not present). You can continue directly into local studio mode."
+                            "Firebase Auth or OAuth Web Client ID is missing in this build. You can still operate AURA AI in Local Studio Mode."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -330,46 +364,79 @@ fun AuthScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                        Text("Zero Fake Engagement • Policy & Copyright Gated", style = MaterialTheme.typography.bodySmall)
+                        Text("Firebase App Check • Zero-Trust Firestore Rules", style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    // Live startup readiness badge
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Startup Diagnostics (${diagnostics.packageName.ifBlank { context.packageName }})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "FirebaseApp: ${if (diagnostics.firebaseAppInitialized) "INITIALIZED (${diagnostics.firebaseProjectId})" else "NOT INITIALIZED"} • App Check: ${diagnostics.appCheckMode}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "OAuth Client ID: ${if (diagnostics.webClientIdConfigured) diagnostics.webClientIdPreview else "Missing default_web_client_id"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (isRestoringSession) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Restoring previous Google session...", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
 
                     if (!errorMessage.isNullOrBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (googleSignInAvailable && !isLoading) {
+                                    OutlinedButton(
+                                        onClick = triggerSignIn,
+                                        modifier = Modifier.testTag("auth_retry_button")
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = "Retry Sign-In")
+                                        Text("  Retry Google Sign-In")
+                                    }
+                                }
+                            }
                         }
                     }
 
                     Button(
-                        onClick = {
-                            errorMessage = null
-                            isLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isLoading = false
-                                    errorMessage = "Sign-in was cancelled. Tap below to choose a Google account."
-                                }
-                            )
-                        },
-                        enabled = !isLoading && googleSignInAvailable,
+                        onClick = triggerSignIn,
+                        enabled = !isLoading && !isRestoringSession && googleSignInAvailable,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -379,7 +446,7 @@ fun AuthScreen(
                             .height(52.dp)
                             .testTag("google_sign_in_button")
                     ) {
-                        if (isLoading) {
+                        if (isLoading || isRestoringSession) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -394,7 +461,25 @@ fun AuthScreen(
                         }
                     }
 
-                    if (!googleSignInAvailable && onContinueWithoutSignIn != null) {
+                    if (onContinueWithoutSignIn != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.CloudOff, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Text(
+                                    text = "Cloud Warning: Guest / Local Studio Mode disables Cloud Firestore sync and cloud backups until you sign in with Google.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
                         OutlinedButton(
                             onClick = onContinueWithoutSignIn,
                             modifier = Modifier
@@ -403,7 +488,7 @@ fun AuthScreen(
                                 .testTag("skip_sign_in_button")
                         ) {
                             Text(
-                                text = "Skip & Continue to Studio",
+                                text = "Continue in Guest / Local Studio Mode",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )

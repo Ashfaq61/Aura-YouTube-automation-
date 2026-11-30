@@ -215,8 +215,24 @@ fun ApiKeyCenterScreen(viewModel: AuraViewModel) {
                     onValueChange = { baseUrl = it },
                     label = { Text("Endpoint URL") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("provider_url_input_${provider.providerId}")
                 )
+                if (provider.providerId == "ollama_local") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { baseUrl = "http://10.0.2.2:11434" },
+                            modifier = Modifier.weight(1f).testTag("ollama_preset_emulator")
+                        ) { Text("Emulator 10.0.2.2") }
+                        OutlinedButton(
+                            onClick = { baseUrl = "http://127.0.0.1:11434" },
+                            modifier = Modifier.weight(1f).testTag("ollama_preset_localhost")
+                        ) { Text("Local 127.0.0.1") }
+                        OutlinedButton(
+                            onClick = { baseUrl = "http://192.168.1.100:11434" },
+                            modifier = Modifier.weight(1f).testTag("ollama_preset_lan")
+                        ) { Text("LAN 192.168.x") }
+                    }
+                }
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
@@ -238,7 +254,15 @@ fun ApiKeyCenterScreen(viewModel: AuraViewModel) {
                         Text(" Save")
                     }
                     OutlinedButton(
-                        onClick = { viewModel.testProvider(provider) },
+                        onClick = {
+                            viewModel.testProvider(
+                                provider.copy(
+                                    baseUrl = baseUrl.trim(),
+                                    defaultModel = model.trim(),
+                                    enabled = enabled
+                                )
+                            )
+                        },
                         enabled = !isBusy,
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {

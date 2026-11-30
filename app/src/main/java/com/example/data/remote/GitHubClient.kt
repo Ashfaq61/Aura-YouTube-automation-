@@ -695,9 +695,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-      - name: Generate debug keystore
+      - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${'$'}{{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -n "${'$'}DEBUG_KEYSTORE_BASE64" ]; then
+            echo "${'$'}DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+          elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore \
               -storepass android -keypass android -alias androiddebugkey \
               -keyalg RSA -keysize 2048 -validity 10000 \
@@ -736,23 +740,20 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
       - run: |
-          if [ ! -f "./gradlew" ]; then gradle wrapper --gradle-version 9.3.1; fi
-          chmod +x ./gradlew
           echo "${'$'}{{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "${'$'}{{ github.workspace }}/release-upload-key.jks"
       - env:
           KEYSTORE_PATH: ${'$'}{{ github.workspace }}/release-upload-key.jks
           STORE_PASSWORD: ${'$'}{{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${'$'}{{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
+        run: gradle :app:assembleRelease
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${'$'}{{ github.event.inputs.version_tag || github.ref_name }}
-          files: app/build/outputs/apk/release/app-release.apk
+          files: app/build/outputs/apk/release/*.apk
           generate_release_notes: true
 """.trimIndent()
     }

@@ -1,11 +1,15 @@
 package com.example.data.remote
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.AuraApplication
+import com.example.core.AuraNetworkSecurity
 import com.example.core.CryptoVault
 import com.example.data.local.ProviderConfigDao
 import com.example.data.local.ProviderConfigEntity
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
 import com.google.firebase.ai.type.ImageConfig
@@ -16,6 +20,7 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +31,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 data class AiTextResult(
@@ -56,24 +63,32 @@ data class StockMediaItem(
 
 class ModelProviderClient(
     private val vault: CryptoVault,
-    private val providerDao: ProviderConfigDao
+    private val providerDao: ProviderConfigDao,
+    private val appContext: Context? = null,
+    private val retryBaseDelayMs: Long = 350L,
+    customHttpClient: OkHttpClient? = null
 ) {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
+    private val http = customHttpClient ?: OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val defaultGeminiModel by lazy {
-        Firebase.ai.generativeModel("gemini-3.8-flash")
+    private fun isFirebaseReady(): Boolean {
+        val ctx = appContext
+        return if (ctx != null) {
+            AuraApplication.isFirebaseConfigured(ctx)
+        } else {
+            runCatching { FirebaseApp.getInstance() }.isSuccess
+        }
     }
 
-    private val fastGeminiModel by lazy {
-        Firebase.ai.generativeModel("gemini-3.5-flash-lite")
-    }
-
-    private val reasoningGeminiModel by lazy {
-        Firebase.ai.generativeModel("gemini-4-argon")
+    private fun requireFirebaseReady() {
+        if (!isFirebaseReady()) {
+            throw IllegalStateException(
+                "FirebaseApp is not initialized in this process. Verify google-services.json matches com.aistudio.auraai.ytkmpq."
+            )
+        }
     }
 
     suspend fun generateText(
@@ -109,6 +124,7 @@ class ModelProviderClient(
             }
             val result = when (provider.providerId) {
                 "firebase_gemini" -> callFirebaseGemini(fullPrompt, preferReasoning, preferLite, null)
+                "gemini_direct" -> callGeminiDirect(provider, fullPrompt)
                 "ollama_local" -> callOllama(provider, fullPrompt)
                 "openrouter", "deepseek", "openai_compat" -> callOpenAiCompatible(provider, fullPrompt)
                 else -> continue
@@ -128,9 +144,13 @@ class ModelProviderClient(
             }
         }
 
-        // Final fallback to built-in Firebase AI Logic if all custom providers failed or lacked keys
+        // Final fallback to built-in Firebase AI Logic if custom providers failed or lacked keys
         val fallback = callFirebaseGemini(fullPrompt, preferReasoning, preferLite, null)
-        return if (fallback.isSuccess) fallback else Result.failure(lastError ?: fallback.exceptionOrNull() ?: IllegalStateException("No available text provider"))
+        return if (fallback.isSuccess) {
+            fallback
+        } else {
+            Result.failure(lastError ?: fallback.exceptionOrNull() ?: IllegalStateException("No available text provider"))
+        }
     }
 
     private suspend fun callFirebaseGemini(
@@ -146,48 +166,162 @@ class ModelProviderClient(
             else -> "gemini-3.8-flash"
         }
         return try {
-            val response = withTimeout(60_000L) {
-                if (jsonSchema != null) {
-                    val schemaModel = Firebase.ai.generativeModel(
-                        modelName = modelName,
-                        generationConfig = generationConfig {
-                            responseMimeType = "application/json"
-                            responseSchema = jsonSchema
+            requireFirebaseReady()
+            var attempt = 0
+            var lastErr: Exception? = null
+            var responseText: String? = null
+            while (attempt < 2 && responseText == null) {
+                attempt++
+                try {
+                    val response = withTimeout(45_000L) {
+                        val model = if (jsonSchema != null) {
+                            Firebase.ai.generativeModel(
+                                modelName = modelName,
+                                generationConfig = generationConfig {
+                                    responseMimeType = "application/json"
+                                    responseSchema = jsonSchema
+                                }
+                            )
+                        } else {
+                            Firebase.ai.generativeModel(modelName)
                         }
-                    )
-                    schemaModel.generateContent(prompt)
-                } else {
-                    val target = when {
-                        preferReasoning -> reasoningGeminiModel
-                        preferLite -> fastGeminiModel
-                        else -> defaultGeminiModel
+                        model.generateContent(prompt)
                     }
-                    target.generateContent(prompt)
+                    responseText = response.text
+                    if (responseText.isNullOrBlank()) {
+                        throw IllegalStateException("Firebase AI Logic ($modelName) returned an empty response.")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastErr = e
+                    val msg = e.localizedMessage ?: ""
+                    val isRetryable = e is SocketTimeoutException ||
+                        msg.contains("503", ignoreCase = true) ||
+                        msg.contains("UNAVAILABLE", ignoreCase = true) ||
+                        msg.contains("timeout", ignoreCase = true)
+                    if (!isRetryable || attempt >= 2) break
+                    delay(retryBaseDelayMs * attempt)
                 }
             }
-            val text = response.text
-            if (text.isNullOrBlank()) {
-                Result.failure(IllegalStateException("Gemini returned an empty response."))
-            } else {
-                val latency = System.currentTimeMillis() - start
-                providerDao.updateHealth("firebase_gemini", "BUILT_IN", latency, "", "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-4-argon", System.currentTimeMillis())
-                Result.success(
-                    AiTextResult(
-                        text = text,
-                        providerId = "firebase_gemini",
-                        modelUsed = modelName,
-                        estimatedCostUsd = 0.0,
-                        latencyMs = latency
-                    )
+            val finalText = responseText ?: throw (lastErr ?: IllegalStateException("Gemini failed"))
+            val latency = System.currentTimeMillis() - start
+            providerDao.updateHealth(
+                "firebase_gemini",
+                "BUILT_IN",
+                latency,
+                "",
+                "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-4-argon",
+                System.currentTimeMillis()
+            )
+            Result.success(
+                AiTextResult(
+                    text = finalText,
+                    providerId = "firebase_gemini",
+                    modelUsed = modelName,
+                    estimatedCostUsd = 0.0,
+                    latencyMs = latency
                 )
-            }
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase Gemini call failed", e)
-            providerDao.updateHealth("firebase_gemini", "ERROR", System.currentTimeMillis() - start, e.localizedMessage ?: "Gemini error", "", System.currentTimeMillis())
-            Result.failure(e)
+            val friendly = formatGeminiError(e)
+            Log.e(TAG, "Firebase Gemini call failed: $friendly", e)
+            providerDao.updateHealth(
+                "firebase_gemini",
+                "ERROR",
+                System.currentTimeMillis() - start,
+                friendly,
+                "",
+                System.currentTimeMillis()
+            )
+            Result.failure(IllegalStateException(friendly, e))
         }
+    }
+
+    private fun formatGeminiError(error: Exception): String {
+        val raw = error.localizedMessage ?: error.message ?: error::class.java.simpleName
+        return when {
+            raw.contains("403") || raw.contains("AppCheck", ignoreCase = true) ->
+                "Firebase App Check rejected request (HTTP 403). Verify debug token or reCAPTCHA/Play Integrity in Firebase Console."
+            raw.contains("Default FirebaseApp is not initialized", ignoreCase = true) ->
+                "FirebaseApp is not initialized. Ensure google-services.json matches com.aistudio.auraai.ytkmpq."
+            else -> raw
+        }
+    }
+
+    suspend fun callGeminiDirect(
+        provider: ProviderConfigEntity,
+        prompt: String
+    ): Result<AiTextResult> = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val apiKey = vault.getSecret(provider.providerId)
+            ?: return@withContext Result.failure(IllegalStateException("Missing API key for ${provider.displayName}. Add it in API Key Center."))
+        val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = false)
+            .getOrElse {
+                val msg = it.localizedMessage ?: "Invalid Gemini Direct URL"
+                providerDao.updateHealth(provider.providerId, "ERROR", 0L, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                return@withContext Result.failure(it)
+            }
+        val modelId = provider.defaultModel.ifBlank { "gemini-2.5-flash" }.removePrefix("models/")
+        val endpoint = "$safeBase/models/$modelId:generateContent"
+        val bodyJson = JSONObject().apply {
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put("text", prompt))
+                    })
+                })
+            })
+        }
+        val request = Request.Builder()
+            .url(endpoint)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        executeHttpWithRetry(request, maxAttempts = 3).fold(
+            onSuccess = { (code, raw) ->
+                val latency = System.currentTimeMillis() - start
+                if (code == 429) {
+                    providerDao.updateHealth(provider.providerId, "RATE_LIMITED", latency, "HTTP 429 Rate Limited", provider.availableModelsCsv, System.currentTimeMillis())
+                    return@withContext Result.failure(IllegalStateException("Gemini Direct API rate limited (HTTP 429)"))
+                }
+                if (code !in 200..299) {
+                    val errDetail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                    val msg = "HTTP $code${if (!errDetail.isNullOrBlank()) ": $errDetail" else ""}"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                val parsedText = runCatching {
+                    val candidates = JSONObject(raw).getJSONArray("candidates")
+                    val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                    parts.getJSONObject(0).getString("text")
+                }.getOrElse {
+                    val msg = "Malformed Gemini response: ${it.localizedMessage}"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                providerDao.updateHealth(provider.providerId, "CONNECTED", latency, "", provider.availableModelsCsv, System.currentTimeMillis())
+                Result.success(
+                    AiTextResult(
+                        text = parsedText,
+                        providerId = provider.providerId,
+                        modelUsed = modelId,
+                        estimatedCostUsd = provider.estimatedCostPer1kUnits * ((prompt.length + parsedText.length) / 4000.0),
+                        latencyMs = latency
+                    )
+                )
+            },
+            onFailure = { err ->
+                val latency = System.currentTimeMillis() - start
+                val msg = AuraNetworkSecurity.formatConnectivityError(endpoint, err)
+                providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                Result.failure(IllegalStateException(msg, err))
+            }
+        )
     }
 
     private suspend fun callOpenAiCompatible(
@@ -197,7 +331,13 @@ class ModelProviderClient(
         val start = System.currentTimeMillis()
         val apiKey = vault.getSecret(provider.providerId)
             ?: return@withContext Result.failure(IllegalStateException("Missing API key for ${provider.displayName}"))
-        val endpoint = provider.baseUrl.trimEnd('/') + "/chat/completions"
+        val allowLocal = provider.providerId == "openai_compat"
+        val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = allowLocal)
+            .getOrElse {
+                providerDao.updateHealth(provider.providerId, "ERROR", 0L, it.localizedMessage ?: "Blocked HTTP URL", provider.availableModelsCsv, System.currentTimeMillis())
+                return@withContext Result.failure(it)
+            }
+        val endpoint = "$safeBase/chat/completions"
         val bodyJson = JSONObject().apply {
             put("model", provider.defaultModel)
             put("messages", JSONArray().apply {
@@ -221,17 +361,17 @@ class ModelProviderClient(
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        try {
-            http.newCall(request).execute().use { resp ->
+        executeHttpWithRetry(request, maxAttempts = 3).fold(
+            onSuccess = { (code, raw) ->
                 val latency = System.currentTimeMillis() - start
-                val raw = resp.body?.string().orEmpty()
-                if (resp.code == 429) {
+                if (code == 429) {
                     providerDao.updateHealth(provider.providerId, "RATE_LIMITED", latency, "HTTP 429 Rate Limited", provider.availableModelsCsv, System.currentTimeMillis())
                     return@withContext Result.failure(IllegalStateException("${provider.displayName} rate limited (HTTP 429)"))
                 }
-                if (!resp.isSuccessful) {
-                    providerDao.updateHealth(provider.providerId, "ERROR", latency, "HTTP ${resp.code}: ${raw.take(200)}", provider.availableModelsCsv, System.currentTimeMillis())
-                    return@withContext Result.failure(IllegalStateException("HTTP ${resp.code} from ${provider.displayName}"))
+                if (code !in 200..299) {
+                    val msg = "HTTP $code: ${raw.take(200)}"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                    return@withContext Result.failure(IllegalStateException("HTTP $code from ${provider.displayName}"))
                 }
                 val json = JSONObject(raw)
                 val text = json.getJSONArray("choices")
@@ -251,56 +391,135 @@ class ModelProviderClient(
                         latencyMs = latency
                     )
                 )
+            },
+            onFailure = { err ->
+                val latency = System.currentTimeMillis() - start
+                val msg = AuraNetworkSecurity.formatConnectivityError(endpoint, err)
+                providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                Result.failure(IllegalStateException(msg, err))
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            providerDao.updateHealth(provider.providerId, "ERROR", System.currentTimeMillis() - start, e.localizedMessage ?: "Network error", provider.availableModelsCsv, System.currentTimeMillis())
-            Result.failure(e)
-        }
+        )
     }
 
-    private suspend fun callOllama(
+    suspend fun callOllama(
         provider: ProviderConfigEntity,
         prompt: String
     ): Result<AiTextResult> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val endpoint = provider.baseUrl.trimEnd('/') + "/api/generate"
-        val bodyJson = JSONObject().apply {
-            put("model", provider.defaultModel)
-            put("prompt", prompt)
+        val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = true)
+            .getOrElse {
+                val msg = it.localizedMessage ?: "Invalid Ollama endpoint URL"
+                providerDao.updateHealth(provider.providerId, "ERROR", 0L, msg, provider.availableModelsCsv, System.currentTimeMillis())
+                return@withContext Result.failure(it)
+            }
+        val activeModel = provider.defaultModel.ifBlank { "llama3.2" }
+        val chatEndpoint = "$safeBase/api/chat"
+        val chatBody = JSONObject().apply {
+            put("model", activeModel)
+            put("messages", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", prompt)
+                })
+            })
             put("stream", false)
         }
-        val request = Request.Builder()
-            .url(endpoint)
-            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+        val chatRequest = Request.Builder()
+            .url(chatEndpoint)
+            .post(chatBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        try {
-            http.newCall(request).execute().use { resp ->
-                val latency = System.currentTimeMillis() - start
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    providerDao.updateHealth(provider.providerId, "ERROR", latency, "HTTP ${resp.code}", provider.availableModelsCsv, System.currentTimeMillis())
-                    return@withContext Result.failure(IllegalStateException("Ollama HTTP ${resp.code}"))
-                }
-                val text = JSONObject(raw).getString("response")
-                providerDao.updateHealth(provider.providerId, "LOCAL_READY", latency, "", provider.availableModelsCsv, System.currentTimeMillis())
-                Result.success(
-                    AiTextResult(
-                        text = text,
-                        providerId = provider.providerId,
-                        modelUsed = provider.defaultModel,
-                        estimatedCostUsd = 0.0,
-                        latencyMs = latency
+
+        val firstAttempt = executeHttpWithRetry(chatRequest, maxAttempts = 2)
+        if (firstAttempt.isSuccess) {
+            val (code, raw) = firstAttempt.getOrThrow()
+            val latency = System.currentTimeMillis() - start
+            if (code in 200..299) {
+                val json = JSONObject(raw)
+                val text = json.optJSONObject("message")?.optString("content").orEmpty()
+                    .ifBlank { json.optString("response") }
+                if (text.isNotBlank()) {
+                    providerDao.updateHealth(provider.providerId, "LOCAL_READY", latency, "", provider.availableModelsCsv, System.currentTimeMillis())
+                    return@withContext Result.success(
+                        AiTextResult(
+                            text = text,
+                            providerId = provider.providerId,
+                            modelUsed = activeModel,
+                            estimatedCostUsd = 0.0,
+                            latencyMs = latency
+                        )
                     )
-                )
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            providerDao.updateHealth(provider.providerId, "ERROR", System.currentTimeMillis() - start, e.localizedMessage ?: "Unreachable", provider.availableModelsCsv, System.currentTimeMillis())
-            Result.failure(e)
+            // Fallback to legacy /api/generate ONLY when server returns 404 for /api/chat
+            if (code == 404) {
+                val genEndpoint = "$safeBase/api/generate"
+                val genBody = JSONObject().apply {
+                    put("model", activeModel)
+                    put("prompt", prompt)
+                    put("stream", false)
+                }
+                val genReq = Request.Builder()
+                    .url(genEndpoint)
+                    .post(genBody.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                val genRes = executeHttpWithRetry(genReq, maxAttempts = 2)
+                if (genRes.isSuccess) {
+                    val (gCode, gRaw) = genRes.getOrThrow()
+                    val gLatency = System.currentTimeMillis() - start
+                    if (gCode in 200..299) {
+                        val text = JSONObject(gRaw).getString("response")
+                        providerDao.updateHealth(provider.providerId, "LOCAL_READY", gLatency, "", provider.availableModelsCsv, System.currentTimeMillis())
+                        return@withContext Result.success(
+                            AiTextResult(text, provider.providerId, activeModel, 0.0, gLatency)
+                        )
+                    }
+                    val err = "Ollama HTTP $gCode: ${gRaw.take(160)}"
+                    providerDao.updateHealth(provider.providerId, "ERROR", gLatency, err, provider.availableModelsCsv, System.currentTimeMillis())
+                    return@withContext Result.failure(IllegalStateException(err))
+                }
+            }
+            val errMsg = "Ollama HTTP $code: ${raw.take(180)}"
+            providerDao.updateHealth(provider.providerId, "ERROR", latency, errMsg, provider.availableModelsCsv, System.currentTimeMillis())
+            return@withContext Result.failure(IllegalStateException(errMsg))
         }
+
+        val failure = firstAttempt.exceptionOrNull() ?: IllegalStateException("Ollama unreachable")
+        val msg = AuraNetworkSecurity.formatConnectivityError(chatEndpoint, failure)
+        providerDao.updateHealth(provider.providerId, "ERROR", System.currentTimeMillis() - start, msg, provider.availableModelsCsv, System.currentTimeMillis())
+        Result.failure(IllegalStateException(msg, failure))
+    }
+
+    private suspend fun executeHttpWithRetry(
+        request: Request,
+        maxAttempts: Int = 3
+    ): Result<Pair<Int, String>> {
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                http.newCall(request).execute().use { resp ->
+                    val code = resp.code
+                    val raw = resp.body?.string().orEmpty()
+                    val isTransientHttp = code == 429 || code in 502..504
+                    if (isTransientHttp && attempt < maxAttempts) {
+                        lastError = IllegalStateException("HTTP $code")
+                    } else {
+                        return Result.success(code to raw)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                val retryable = e is SocketTimeoutException || e is InterruptedIOException
+                if (!retryable || attempt >= maxAttempts) {
+                    return Result.failure(e)
+                }
+            }
+            if (attempt < maxAttempts && retryBaseDelayMs > 0L) {
+                delay(retryBaseDelayMs * attempt)
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("HTTP request failed after $maxAttempts attempts"))
     }
 
     suspend fun generateImageBitmap(
@@ -308,6 +527,7 @@ class ModelProviderClient(
         landscape16x9: Boolean = true
     ): Result<Bitmap> {
         return try {
+            requireFirebaseReady()
             val config = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
                 imageConfig = ImageConfig.builder()
@@ -351,36 +571,134 @@ class ModelProviderClient(
         val start = System.currentTimeMillis()
         when (provider.providerId) {
             "firebase_gemini", "firebase_gemini_image" -> {
+                if (!isFirebaseReady()) {
+                    val msg = "FirebaseApp is not initialized. Check google-services.json and package com.aistudio.auraai.ytkmpq."
+                    providerDao.updateHealth(provider.providerId, "ERROR", 0L, msg, "", System.currentTimeMillis())
+                    return@withContext ProviderCheckResult(provider.providerId, "ERROR", 0L, emptyList(), msg)
+                }
                 val res = callFirebaseGemini("Respond with OK.", preferReasoning = false, preferLite = true, jsonSchema = null)
                 val latency = System.currentTimeMillis() - start
                 if (res.isSuccess) {
-                    ProviderCheckResult(provider.providerId, "BUILT_IN", latency, listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon", "gemini-nano-banana-2.1"), "Firebase AI Logic App Check active")
+                    val models = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon", "gemini-nano-banana-2.1")
+                    ProviderCheckResult(provider.providerId, "BUILT_IN", latency, models, "Firebase AI Logic App Check active (${res.getOrThrow().text.take(24)})")
                 } else {
-                    ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), res.exceptionOrNull()?.localizedMessage ?: "App Check/Billing error")
+                    val errMsg = res.exceptionOrNull()?.localizedMessage ?: "App Check / Billing error"
+                    ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), errMsg)
+                }
+            }
+            "gemini_direct" -> {
+                val apiKey = vault.getSecret(provider.providerId)
+                if (apiKey.isNullOrBlank()) {
+                    return@withContext ProviderCheckResult(provider.providerId, "UNCHECKED", 0L, emptyList(), "Add a Google Gemini API key to test Direct Gemini mode")
+                }
+                val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = false)
+                    .getOrElse {
+                        val msg = it.localizedMessage ?: "Invalid HTTPS Gemini endpoint"
+                        providerDao.updateHealth(provider.providerId, "ERROR", 0L, msg, "", System.currentTimeMillis())
+                        return@withContext ProviderCheckResult(provider.providerId, "ERROR", 0L, emptyList(), msg)
+                    }
+                val modelsReq = Request.Builder()
+                    .url("$safeBase/models")
+                    .addHeader("x-goog-api-key", apiKey)
+                    .get()
+                    .build()
+                val listRes = executeHttpWithRetry(modelsReq, maxAttempts = 2)
+                if (listRes.isFailure) {
+                    val errMsg = AuraNetworkSecurity.formatConnectivityError("$safeBase/models", listRes.exceptionOrNull()!!)
+                    val latency = System.currentTimeMillis() - start
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, errMsg, "", System.currentTimeMillis())
+                    return@withContext ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), errMsg)
+                }
+                val (listCode, listRaw) = listRes.getOrThrow()
+                if (listCode !in 200..299) {
+                    val latency = System.currentTimeMillis() - start
+                    val errDetail = runCatching { JSONObject(listRaw).optJSONObject("error")?.optString("message") }.getOrNull()
+                    val msg = "HTTP $listCode${if (!errDetail.isNullOrBlank()) ": $errDetail" else ""}"
+                    val status = if (listCode == 429) "RATE_LIMITED" else "ERROR"
+                    providerDao.updateHealth(provider.providerId, status, latency, msg, "", System.currentTimeMillis())
+                    return@withContext ProviderCheckResult(provider.providerId, status, latency, emptyList(), msg)
+                }
+                val arr = JSONObject(listRaw).optJSONArray("models") ?: JSONArray()
+                val discovered = (0 until minOf(arr.length(), 15)).mapNotNull { idx ->
+                    arr.getJSONObject(idx).optString("name").removePrefix("models/").takeIf { it.isNotBlank() }
+                }
+                val activeModel = provider.defaultModel.removePrefix("models/").takeIf { it.isNotBlank() && (discovered.isEmpty() || it in discovered) }
+                    ?: discovered.firstOrNull { it.contains("gemini") } ?: provider.defaultModel
+                val testProvider = provider.copy(defaultModel = activeModel, availableModelsCsv = discovered.joinToString(","))
+                val chatRes = callGeminiDirect(testProvider, "Reply with OK.")
+                val latency = System.currentTimeMillis() - start
+                if (chatRes.isSuccess) {
+                    if (activeModel != provider.defaultModel) {
+                        providerDao.updateSettings(provider.providerId, activeModel, true, safeBase, System.currentTimeMillis())
+                    }
+                    providerDao.updateHealth(provider.providerId, "CONNECTED", latency, "", discovered.joinToString(","), System.currentTimeMillis())
+                    ProviderCheckResult(provider.providerId, "CONNECTED", latency, discovered, "Gemini Direct API verified (${discovered.size} models, active=$activeModel)")
+                } else {
+                    val msg = chatRes.exceptionOrNull()?.localizedMessage ?: "Gemini generateContent failed"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, discovered.joinToString(","), System.currentTimeMillis())
+                    ProviderCheckResult(provider.providerId, "ERROR", latency, discovered, msg)
                 }
             }
             "android_tts_local" -> {
                 ProviderCheckResult(provider.providerId, "LOCAL_READY", 5L, listOf("android-tts-en-ur-hi", "mediacodec-h264-mp4"), "On-device TTS + MediaCodec hardware encoder ready")
             }
             "ollama_local" -> {
-                val url = provider.baseUrl.trimEnd('/') + "/api/tags"
-                try {
-                    http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
-                        val latency = System.currentTimeMillis() - start
-                        val raw = resp.body?.string().orEmpty()
-                        if (!resp.isSuccessful) {
-                            providerDao.updateHealth(provider.providerId, "ERROR", latency, "HTTP ${resp.code}", "", System.currentTimeMillis())
-                            return@withContext ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), "HTTP ${resp.code}")
-                        }
-                        val arr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
-                        val models = (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
-                        providerDao.updateHealth(provider.providerId, "LOCAL_READY", latency, "", models.joinToString(","), System.currentTimeMillis())
-                        ProviderCheckResult(provider.providerId, "LOCAL_READY", latency, models, "Ollama reachable (${models.size} local models)")
+                val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = true)
+                    .getOrElse {
+                        val msg = it.localizedMessage ?: "Invalid Ollama URL"
+                        providerDao.updateHealth(provider.providerId, "ERROR", 0L, msg, "", System.currentTimeMillis())
+                        return@withContext ProviderCheckResult(provider.providerId, "ERROR", 0L, emptyList(), msg)
                     }
-                } catch (e: Exception) {
+                val tagsUrl = "$safeBase/api/tags"
+                val tagsReq = Request.Builder().url(tagsUrl).get().build()
+                val tagsRes = executeHttpWithRetry(tagsReq, maxAttempts = 2)
+                if (tagsRes.isFailure) {
                     val latency = System.currentTimeMillis() - start
-                    providerDao.updateHealth(provider.providerId, "ERROR", latency, e.localizedMessage ?: "Unreachable", "", System.currentTimeMillis())
-                    ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), e.localizedMessage ?: "Ollama unreachable")
+                    val msg = AuraNetworkSecurity.formatConnectivityError(tagsUrl, tagsRes.exceptionOrNull()!!)
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, "", System.currentTimeMillis())
+                    return@withContext ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), msg)
+                }
+                val (tagsCode, tagsRaw) = tagsRes.getOrThrow()
+                if (tagsCode !in 200..299) {
+                    val latency = System.currentTimeMillis() - start
+                    val msg = "Ollama /api/tags HTTP $tagsCode"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, "", System.currentTimeMillis())
+                    return@withContext ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), msg)
+                }
+                val arr = JSONObject(tagsRaw).optJSONArray("models") ?: JSONArray()
+                val models = (0 until arr.length()).mapNotNull { idx ->
+                    arr.getJSONObject(idx).optString("name").takeIf { it.isNotBlank() }
+                }
+                if (models.isEmpty()) {
+                    val latency = System.currentTimeMillis() - start
+                    val msg = "Ollama reachable at $safeBase, but 0 models installed. Run: ollama pull ${provider.defaultModel}"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, "", System.currentTimeMillis())
+                    return@withContext ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), msg)
+                }
+                val chosenModel = if (provider.defaultModel in models) provider.defaultModel else models.first()
+                val testProvider = provider.copy(
+                    baseUrl = safeBase,
+                    defaultModel = chosenModel,
+                    availableModelsCsv = models.joinToString(",")
+                )
+                val chatProbe = callOllama(testProvider, "Reply with OK.")
+                val latency = System.currentTimeMillis() - start
+                if (chatProbe.isSuccess) {
+                    if (chosenModel != provider.defaultModel) {
+                        providerDao.updateSettings(provider.providerId, chosenModel, provider.enabled, safeBase, System.currentTimeMillis())
+                    }
+                    providerDao.updateHealth(provider.providerId, "LOCAL_READY", latency, "", models.joinToString(","), System.currentTimeMillis())
+                    ProviderCheckResult(
+                        provider.providerId,
+                        "LOCAL_READY",
+                        latency,
+                        models,
+                        "Ollama /api/tags + /api/chat verified (${models.size} models, active=$chosenModel)"
+                    )
+                } else {
+                    val msg = chatProbe.exceptionOrNull()?.localizedMessage ?: "Ollama /api/chat probe failed"
+                    providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, models.joinToString(","), System.currentTimeMillis())
+                    ProviderCheckResult(provider.providerId, "ERROR", latency, models, msg)
                 }
             }
             "huggingface" -> {
@@ -389,39 +707,42 @@ class ModelProviderClient(
                     return@withContext ProviderCheckResult(provider.providerId, "UNCHECKED", 0L, emptyList(), "Add Hugging Face token to enable Wan 2.2, LTX-Video, FLUX & Kokoro")
                 }
                 val url = "https://huggingface.co/api/whoami-v2"
-                try {
-                    val req = Request.Builder().url(url).addHeader("Authorization", "Bearer $apiKey").get().build()
-                    http.newCall(req).execute().use { resp ->
+                val req = Request.Builder().url(url).addHeader("Authorization", "Bearer $apiKey").get().build()
+                executeHttpWithRetry(req, maxAttempts = 2).fold(
+                    onSuccess = { (code, _) ->
                         val latency = System.currentTimeMillis() - start
-                        if (resp.isSuccessful) {
+                        if (code in 200..299) {
                             val models = listOf("Wan-AI/Wan2.2-T2V-A14B", "Lightricks/LTX-Video", "tencent/HunyuanVideo", "black-forest-labs/FLUX.1-schnell", "hexgrad/Kokoro-82M")
                             providerDao.updateHealth(provider.providerId, "CONNECTED", latency, "", models.joinToString(","), System.currentTimeMillis())
                             ProviderCheckResult(provider.providerId, "CONNECTED", latency, models, "Hugging Face token verified")
                         } else {
-                            providerDao.updateHealth(provider.providerId, "ERROR", latency, "HTTP ${resp.code}", "", System.currentTimeMillis())
-                            ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), "HTTP ${resp.code}")
+                            providerDao.updateHealth(provider.providerId, "ERROR", latency, "HTTP $code", "", System.currentTimeMillis())
+                            ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), "HTTP $code")
                         }
+                    },
+                    onFailure = { err ->
+                        ProviderCheckResult(provider.providerId, "ERROR", System.currentTimeMillis() - start, emptyList(), err.localizedMessage ?: "Connection failed")
                     }
-                } catch (e: Exception) {
-                    ProviderCheckResult(provider.providerId, "ERROR", System.currentTimeMillis() - start, emptyList(), e.localizedMessage ?: "Connection failed")
-                }
+                )
             }
             "pexels" -> {
                 val apiKey = vault.getSecret(provider.providerId)
                 if (apiKey.isNullOrBlank()) {
                     return@withContext ProviderCheckResult(provider.providerId, "UNCHECKED", 0L, emptyList(), "Add Pexels API key for stock video & photo search")
                 }
-                try {
-                    val req = Request.Builder().url("https://api.pexels.com/videos/popular?per_page=1").addHeader("Authorization", apiKey).get().build()
-                    http.newCall(req).execute().use { resp ->
+                val req = Request.Builder().url("https://api.pexels.com/videos/popular?per_page=1").addHeader("Authorization", apiKey).get().build()
+                executeHttpWithRetry(req, maxAttempts = 2).fold(
+                    onSuccess = { (code, _) ->
                         val latency = System.currentTimeMillis() - start
-                        val status = if (resp.isSuccessful) "CONNECTED" else "ERROR"
-                        providerDao.updateHealth(provider.providerId, status, latency, if (resp.isSuccessful) "" else "HTTP ${resp.code}", "pexels-v1-videos,pexels-v1-photos", System.currentTimeMillis())
-                        ProviderCheckResult(provider.providerId, status, latency, listOf("pexels-v1-videos", "pexels-v1-photos"), if (resp.isSuccessful) "Pexels API connected" else "HTTP ${resp.code}")
+                        val ok = code in 200..299
+                        val status = if (ok) "CONNECTED" else "ERROR"
+                        providerDao.updateHealth(provider.providerId, status, latency, if (ok) "" else "HTTP $code", "pexels-v1-videos,pexels-v1-photos", System.currentTimeMillis())
+                        ProviderCheckResult(provider.providerId, status, latency, listOf("pexels-v1-videos", "pexels-v1-photos"), if (ok) "Pexels API connected" else "HTTP $code")
+                    },
+                    onFailure = { err ->
+                        ProviderCheckResult(provider.providerId, "ERROR", System.currentTimeMillis() - start, emptyList(), err.localizedMessage ?: "Failed")
                     }
-                } catch (e: Exception) {
-                    ProviderCheckResult(provider.providerId, "ERROR", System.currentTimeMillis() - start, emptyList(), e.localizedMessage ?: "Failed")
-                }
+                )
             }
             "youtube_oauth" -> {
                 val hasToken = vault.hasSecret("youtube_access_token")
@@ -433,27 +754,35 @@ class ModelProviderClient(
                 if (apiKey.isNullOrBlank()) {
                     return@withContext ProviderCheckResult(provider.providerId, "UNCHECKED", 0L, emptyList(), "API key not configured")
                 }
-                val modelsUrl = provider.baseUrl.trimEnd('/') + "/models"
-                try {
-                    val req = Request.Builder().url(modelsUrl).addHeader("Authorization", "Bearer $apiKey").get().build()
-                    http.newCall(req).execute().use { resp ->
+                val allowLocal = provider.providerId == "openai_compat"
+                val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = allowLocal)
+                    .getOrElse {
+                        val msg = it.localizedMessage ?: "Blocked cleartext HTTP URL"
+                        providerDao.updateHealth(provider.providerId, "ERROR", 0L, msg, "", System.currentTimeMillis())
+                        return@withContext ProviderCheckResult(provider.providerId, "ERROR", 0L, emptyList(), msg)
+                    }
+                val modelsUrl = "$safeBase/models"
+                val req = Request.Builder().url(modelsUrl).addHeader("Authorization", "Bearer $apiKey").get().build()
+                executeHttpWithRetry(req, maxAttempts = 2).fold(
+                    onSuccess = { (code, raw) ->
                         val latency = System.currentTimeMillis() - start
-                        val raw = resp.body?.string().orEmpty()
-                        if (!resp.isSuccessful) {
-                            val errStatus = if (resp.code == 429) "RATE_LIMITED" else "ERROR"
-                            providerDao.updateHealth(provider.providerId, errStatus, latency, "HTTP ${resp.code}", "", System.currentTimeMillis())
-                            return@withContext ProviderCheckResult(provider.providerId, errStatus, latency, emptyList(), "HTTP ${resp.code}")
+                        if (code !in 200..299) {
+                            val errStatus = if (code == 429) "RATE_LIMITED" else "ERROR"
+                            providerDao.updateHealth(provider.providerId, errStatus, latency, "HTTP $code", "", System.currentTimeMillis())
+                            return@withContext ProviderCheckResult(provider.providerId, errStatus, latency, emptyList(), "HTTP $code")
                         }
                         val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
                         val models = (0 until minOf(arr.length(), 15)).map { arr.getJSONObject(it).getString("id") }
                         providerDao.updateHealth(provider.providerId, "CONNECTED", latency, "", models.joinToString(","), System.currentTimeMillis())
                         ProviderCheckResult(provider.providerId, "CONNECTED", latency, models, "Connected (${models.size} models detected)")
+                    },
+                    onFailure = { err ->
+                        val latency = System.currentTimeMillis() - start
+                        val msg = AuraNetworkSecurity.formatConnectivityError(modelsUrl, err)
+                        providerDao.updateHealth(provider.providerId, "ERROR", latency, msg, "", System.currentTimeMillis())
+                        ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), msg)
                     }
-                } catch (e: Exception) {
-                    val latency = System.currentTimeMillis() - start
-                    providerDao.updateHealth(provider.providerId, "ERROR", latency, e.localizedMessage ?: "Failed", "", System.currentTimeMillis())
-                    ProviderCheckResult(provider.providerId, "ERROR", latency, emptyList(), e.localizedMessage ?: "Connection failed")
-                }
+                )
             }
         }
     }

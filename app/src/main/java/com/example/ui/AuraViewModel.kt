@@ -988,10 +988,24 @@ class AuraViewModel(
 
     fun saveApiKey(providerId: String, apiKey: String, baseUrl: String, defaultModel: String, enabled: Boolean) {
         launchTask("Save Provider") {
+            val trimmedUrl = baseUrl.trim()
+            if (trimmedUrl.startsWith("http", ignoreCase = true)) {
+                val allowLocal = providerId == "ollama_local" || providerId == "openai_compat"
+                val urlCheck = com.example.core.AuraNetworkSecurity.validateEndpointUrl(trimmedUrl, allowLocalHttp = allowLocal)
+                if (urlCheck.isFailure) {
+                    _statusBanner.value = urlCheck.exceptionOrNull()?.localizedMessage ?: "Invalid endpoint URL"
+                    return@launchTask
+                }
+            }
             if (apiKey.isNotBlank()) {
                 vault.putSecret(providerId, apiKey.trim())
             }
-            localDb.providerConfigDao().updateSettings(providerId, defaultModel.trim(), enabled, baseUrl.trim(), System.currentTimeMillis())
+            val effectiveEnabled = if (providerId == "gemini_direct" && (apiKey.isNotBlank() || vault.hasSecret(providerId))) {
+                true
+            } else {
+                enabled
+            }
+            localDb.providerConfigDao().updateSettings(providerId, defaultModel.trim(), effectiveEnabled, trimmedUrl, System.currentTimeMillis())
             firestore.appendAuditLog("API_KEY", "OWNER", "Updated encrypted config for $providerId", "Model: $defaultModel", "SUCCESS")
             _statusBanner.value = "Encrypted key & config saved for $providerId."
         }
@@ -1905,7 +1919,7 @@ class AuraViewModel(
                 val firestoreRepo = AuraFirestoreRepository(firestoreDb, firebaseAuth)
                 val localDb = AuraLocalDb.getInstance(app)
                 val vault = CryptoVault(app)
-                val modelClient = ModelProviderClient(vault, localDb.providerConfigDao())
+                val modelClient = ModelProviderClient(vault, localDb.providerConfigDao(), app)
                 val researchClient = TrendResearchClient()
                 val ytClient = YouTubeApiClient(vault)
                 val backendClient = BackendSyncClient(vault)

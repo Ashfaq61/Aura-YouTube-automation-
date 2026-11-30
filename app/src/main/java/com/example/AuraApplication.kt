@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.core.FirebaseDiagnostics
 import com.example.core.configureAppCheck
 import com.google.firebase.FirebaseApp
 import java.io.File
@@ -16,12 +17,15 @@ class AuraApplication : Application() {
     override fun onCreate() {
         installCrashHandler(this)
         super.onCreate()
-        safeInitializeFirebase(this)
+        // Initialize only core FirebaseApp in Application.onCreate() so providers/WorkManager never hit
+        // "Default FirebaseApp is not initialized". App Check MUST run in MainActivity.onCreate(intent).
+        safeInitializeFirebaseAppOnly(this)
     }
 
     companion object {
         private const val TAG = "AuraApplication"
         private const val CRASH_FILE_NAME = "last_crash.txt"
+        private val initLock = Any()
 
         private fun installCrashHandler(context: Context) {
             val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -53,26 +57,54 @@ class AuraApplication : Application() {
             }
         }
 
+        /**
+         * Thread-safe core FirebaseApp initialization without touching App Check.
+         * Safe to invoke from Application.onCreate() and background helpers.
+         */
+        fun safeInitializeFirebaseAppOnly(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            return synchronized(initLock) {
+                try {
+                    if (FirebaseApp.getApps(appCtx).isEmpty()) {
+                        FirebaseApp.initializeApp(appCtx)
+                    }
+                    val initialized = FirebaseApp.getApps(appCtx).isNotEmpty()
+                    if (!initialized) {
+                        val msg = "FirebaseApp not initialized (google-services.json missing or unconfigured). Running in local-capable mode."
+                        Log.w(TAG, msg)
+                        FirebaseDiagnostics.recordInitError(msg)
+                    }
+                    FirebaseDiagnostics.refresh(appCtx)
+                    initialized
+                } catch (t: Throwable) {
+                    val msg = "Firebase initialization skipped safely: ${t.message}"
+                    Log.w(TAG, msg, t)
+                    FirebaseDiagnostics.recordInitError(msg)
+                    FirebaseDiagnostics.refresh(appCtx)
+                    false
+                }
+            }
+        }
+
+        /**
+         * Initializes FirebaseApp and installs Firebase App Check using Activity Intent.
+         * Must ONLY be called from Activity.onCreate()/onNewIntent() before Firebase.ai / Firestore / Auth usage.
+         */
         fun safeInitializeFirebase(context: Context, intent: Intent? = null): Boolean {
             val appCtx = context.applicationContext
-            return try {
-                if (FirebaseApp.getApps(appCtx).isEmpty()) {
-                    FirebaseApp.initializeApp(appCtx)
-                }
-                val initialized = FirebaseApp.getApps(appCtx).isNotEmpty()
+            return synchronized(initLock) {
+                val initialized = safeInitializeFirebaseAppOnly(appCtx)
                 if (initialized) {
                     try {
                         configureAppCheck(appCtx, intent)
                     } catch (t: Throwable) {
-                        Log.w(TAG, "App Check skipped due to initialization error: ${t.message}")
+                        val msg = "App Check initialization error: ${t.message}"
+                        Log.w(TAG, msg, t)
+                        FirebaseDiagnostics.recordAppCheckResult(false, "ERROR", msg)
                     }
-                } else {
-                    Log.w(TAG, "Firebase is not configured (missing google-services.json). Continuing without Firebase.")
                 }
+                FirebaseDiagnostics.refresh(appCtx)
                 initialized
-            } catch (t: Throwable) {
-                Log.w(TAG, "Firebase initialization skipped safely: ${t.message}", t)
-                false
             }
         }
 
