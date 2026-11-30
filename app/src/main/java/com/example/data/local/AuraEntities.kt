@@ -324,3 +324,122 @@ data class LocalizationGlossaryEntity(
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "a2a_agent_messages")
+data class A2AAgentMessageEntity(
+    @PrimaryKey val messageId: String,
+    val threadId: String,
+    val protocol: String = "A2A/1.0", // A2A/1.0, MCP/1.0, AGNTCY/1.0
+    val fromAgentId: String,
+    val toAgentId: String,
+    val messageType: String = "PROPOSAL", // PROPOSAL, EVALUATION, DELEGATION, CONSENSUS
+    val topic: String,
+    val content: String,
+    val confidenceScore: Double = 0.9,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "global_schedules")
+data class GlobalScheduleEntity(
+    @PrimaryKey val scheduleId: String,
+    val name: String,
+    val category: String, // RESEARCH, AGENT_MEETING, VIDEO_PRODUCTION, DRIVE_REELS, DEVOPS_CI, SECURITY, REPORT
+    val priority: String = "NORMAL", // HIGH, NORMAL, LOW
+    val cronExpression: String,
+    val enabled: Boolean = true,
+    val lastCheckpointJson: String = "{}",
+    val runsCount: Int = 0,
+    val lastRunAtMs: Long = 0L,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "apk_update_records")
+data class ApkUpdateRecordEntity(
+    @PrimaryKey val updateId: String,
+    val versionTag: String,
+    val versionCode: Int,
+    val packageId: String,
+    val apkSha256: String,
+    val signatureMatched: Boolean,
+    val localApkPath: String,
+    val backupPath: String = "",
+    val status: String, // VERIFIED, PROMPTED_INSTALL, ROLLED_BACK, REJECTED
+    val notes: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "business_operations")
+data class BusinessOperationEntity(
+    @PrimaryKey val itemId: String,
+    val operationType: String, // OPPORTUNITY, SAAS, FREELANCE_PROPOSAL, PORTFOLIO, AFFILIATE, EXPENSE
+    val title: String,
+    val summary: String,
+    val projectedRevenueUsd: Double = 0.0,
+    val estimatedCostUsd: Double = 0.0,
+    val isFinancialCommitment: Boolean = false,
+    val ownerApproved: Boolean = false,
+    val status: String = "READY", // READY, AWAITING_OWNER_APPROVAL, EXECUTED
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "synced_devices")
+data class SyncedDeviceEntity(
+    @PrimaryKey val deviceId: String,
+    val deviceName: String,
+    val platform: String = "ANDROID", // ANDROID, DESKTOP, CLOUD_DASHBOARD, WEB
+    val tokenFingerprint: String = "",
+    val stateVersion: Int = 1,
+    val revoked: Boolean = false,
+    val lastSyncAtMs: Long = System.currentTimeMillis(),
+    val registeredAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "drive_video_jobs")
+data class DriveVideoJobEntity(
+    @PrimaryKey val jobId: String,
+    val driveFileId: String,
+    val sourcePdfFileId: String = "",
+    val sourceDownloadUrl: String = "",
+    val originalFilename: String,
+    val sourceSha256: String = "",
+    val localSourcePath: String = "",
+    val detectedCategory: String = "Educational Videos",
+    val assignedChannelId: String = "",
+    val assignedPlaylistId: String = "",
+    val editedFilePath: String = "",
+    val thumbnailPath: String = "",
+    val subtitleFilePath: String = "",
+    val editingOpsSummary: String = "",
+    val hookText: String = "",
+    val copyrightRiskFlag: Boolean = false,
+    val rightsAuthorized: Boolean = false,
+    val seoTitle: String = "",
+    val seoDescription: String = "",
+    val hashtagsCsv: String = "",
+    val visibility: String = "private",
+    val scheduledPublishIso: String = "",
+    val youtubeVideoId: String = "",
+    val youtubeUrl: String = "",
+    val uploadStatus: String = "DISCOVERED", // DISCOVERED, DOWNLOADING, DOWNLOADED, EDITED, AWAITING_RIGHTS, SCHEDULED, PUBLISHED, FAILED
+    val viewsCount: Long = 0L,
+    val watchTimeMinutes: Double = 0.0,
+    val retentionPercent: Double = 0.0,
+    val retryCount: Int = 0,
+    val lastError: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "feature_acceptance_states")
+data class FeatureAcceptanceEntity(
+    @PrimaryKey val featureKey: String,
+    val moduleRange: String,
+    val featureName: String,
+    val status: String, // NOT_IMPLEMENTED, IN_PROGRESS, TESTING, ACTIVE, FAILED, DISABLED
+    val testStatus: String, // PENDING, PASSED, FAILED
+    val lastSuccessAtMs: Long = 0L,
+    val requiredPermissions: String = "",
+    val dependenciesCsv: String = "",
+    val knownLimitations: String = ""
+)
+
+

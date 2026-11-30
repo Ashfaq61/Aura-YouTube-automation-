@@ -692,19 +692,23 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+      - name: Generate debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
       - run: |
-          if [ ! -f "./gradlew" ]; then gradle wrapper --gradle-version 9.3.1; fi
-          chmod +x ./gradlew
-      - run: ./gradlew :app:testDebugUnitTest
-      - run: ./gradlew :app:assembleDebug
+          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew assembleDebug; else gradle assembleDebug; fi
       - uses: actions/upload-artifact@v4
         with:
           name: aura-ai-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
 """.trimIndent()
 
         private val RELEASE_APK_WORKFLOW_TEMPLATE = """

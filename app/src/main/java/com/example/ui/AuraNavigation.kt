@@ -28,10 +28,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
@@ -101,6 +103,8 @@ import com.example.ui.screens.BudgetManagerScreen
 import com.example.ui.screens.ChannelManagerScreen
 import com.example.ui.screens.CommunityManagerScreen
 import com.example.ui.screens.CompetitorResearchScreen
+import com.example.ui.screens.DriveReelsFactoryScreen
+import com.example.ui.screens.EnterpriseControlScreen
 import com.example.ui.screens.ExecutionHistoryScreen
 import com.example.ui.screens.GitHubDashboardScreen
 import com.example.ui.screens.GrowthAnalyticsScreen
@@ -145,6 +149,8 @@ object AuraRoutes {
     const val SECURITY = "security"
     const val GITHUB = "github"
     const val SKILL_OS = "skill_os"
+    const val ENTERPRISE = "enterprise"
+    const val DRIVE_REELS = "drive_reels"
 }
 
 data class AuraScreenSpec(
@@ -161,6 +167,7 @@ val AURA_20_SCREENS: List<AuraScreenSpec> = listOf(
     AuraScreenSpec(AuraRoutes.TRENDS, "Trend Discovery", "Trends", "Research", Icons.Filled.TrendingUp),
     AuraScreenSpec(AuraRoutes.COMPETITORS, "Competitor Intelligence", "Rivals", "Research", Icons.Filled.QueryStats),
     AuraScreenSpec(AuraRoutes.VIDEO_FACTORY, "AI Video Factory", "Factory", "Production", Icons.Filled.MovieCreation),
+    AuraScreenSpec(AuraRoutes.DRIVE_REELS, "Drive to YouTube Reels", "Drive Reels", "Production", Icons.Filled.FolderOpen),
     AuraScreenSpec(AuraRoutes.SCRIPTS, "Script & Storyboard Studio", "Scripts", "Production", Icons.Filled.Description),
     AuraScreenSpec(AuraRoutes.THUMBNAILS, "Thumbnail Studio", "Thumbnails", "Production", Icons.Filled.Image),
     AuraScreenSpec(AuraRoutes.SEO, "SEO & Metadata Studio", "SEO", "Production", Icons.Filled.Tag),
@@ -171,6 +178,7 @@ val AURA_20_SCREENS: List<AuraScreenSpec> = listOf(
     AuraScreenSpec(AuraRoutes.CONVERSATIONS, "Agent Conversations", "Chat", "Company", Icons.Filled.Chat),
     AuraScreenSpec(AuraRoutes.TOOLS, "Open-Source Tool Lab", "Tools", "Infrastructure", Icons.Filled.Build),
     AuraScreenSpec(AuraRoutes.SKILL_OS, "Universal Skill OS", "Skill OS", "Infrastructure", Icons.Filled.Extension),
+    AuraScreenSpec(AuraRoutes.ENTERPRISE, "Enterprise Control & Gate", "Enterprise", "Infrastructure", Icons.Filled.CloudDone),
     AuraScreenSpec(AuraRoutes.API_KEYS, "API Key & Model Vault", "API Keys", "Infrastructure", Icons.Filled.Key),
     AuraScreenSpec(AuraRoutes.GITHUB, "GitHub CI & APK Control", "GitHub CI", "Infrastructure", Icons.Filled.Code),
     AuraScreenSpec(AuraRoutes.SCREEN_AUTO, "Screen Control & Automation", "Screen Ctrl", "Control", Icons.Filled.TouchApp),
@@ -488,6 +496,7 @@ private fun AuraDashboardShell(viewModel: AuraViewModel) {
                         }
                         composable(AuraRoutes.COMPETITORS) { CompetitorResearchScreen(viewModel) }
                         composable(AuraRoutes.VIDEO_FACTORY) { VideoFactoryScreen(viewModel) }
+                        composable(AuraRoutes.DRIVE_REELS) { DriveReelsFactoryScreen(viewModel) }
                         composable(AuraRoutes.SCRIPTS) { ScriptStudioScreen(viewModel) }
                         composable(AuraRoutes.THUMBNAILS) { ThumbnailStudioScreen(viewModel) }
                         composable(AuraRoutes.SEO) { SeoStudioScreen(viewModel) }
@@ -498,6 +507,7 @@ private fun AuraDashboardShell(viewModel: AuraViewModel) {
                         composable(AuraRoutes.CONVERSATIONS) { AgentConversationsScreen(viewModel) }
                         composable(AuraRoutes.TOOLS) { ToolMarketplaceScreen(viewModel) }
                         composable(AuraRoutes.SKILL_OS) { SkillOsDashboardScreen(viewModel) }
+                        composable(AuraRoutes.ENTERPRISE) { EnterpriseControlScreen(viewModel) }
                         composable(AuraRoutes.API_KEYS) { ApiKeyCenterScreen(viewModel) }
                         composable(AuraRoutes.GITHUB) { GitHubDashboardScreen(viewModel) }
                         composable(AuraRoutes.SCREEN_AUTO) { ScreenAutomationScreen(viewModel) }

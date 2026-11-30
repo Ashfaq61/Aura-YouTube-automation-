@@ -276,3 +276,106 @@ interface LocalizationGlossaryDao {
     suspend fun upsert(entry: LocalizationGlossaryEntity)
 }
 
+@Dao
+interface A2AAgentMessageDao {
+    @Query("SELECT * FROM a2a_agent_messages ORDER BY createdAtMs DESC LIMIT 200")
+    fun observeAll(): Flow<List<A2AAgentMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(msg: A2AAgentMessageEntity)
+}
+
+@Dao
+interface GlobalScheduleDao {
+    @Query("SELECT * FROM global_schedules ORDER BY CASE priority WHEN 'HIGH' THEN 0 WHEN 'NORMAL' THEN 1 ELSE 2 END, name ASC")
+    fun observeAll(): Flow<List<GlobalScheduleEntity>>
+
+    @Query("SELECT * FROM global_schedules WHERE scheduleId = :id LIMIT 1")
+    suspend fun getById(id: String): GlobalScheduleEntity?
+
+    @Query("SELECT * FROM global_schedules WHERE name = :name LIMIT 1")
+    suspend fun findByName(name: String): GlobalScheduleEntity?
+
+    @Query("SELECT * FROM global_schedules WHERE enabled = 1 ORDER BY CASE priority WHEN 'HIGH' THEN 0 WHEN 'NORMAL' THEN 1 ELSE 2 END")
+    suspend fun getEnabledOnce(): List<GlobalScheduleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfMissing(list: List<GlobalScheduleEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(schedule: GlobalScheduleEntity)
+}
+
+@Dao
+interface ApkUpdateRecordDao {
+    @Query("SELECT * FROM apk_update_records ORDER BY createdAtMs DESC LIMIT 40")
+    fun observeAll(): Flow<List<ApkUpdateRecordEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(record: ApkUpdateRecordEntity)
+}
+
+@Dao
+interface BusinessOperationDao {
+    @Query("SELECT * FROM business_operations ORDER BY createdAtMs DESC LIMIT 100")
+    fun observeAll(): Flow<List<BusinessOperationEntity>>
+
+    @Query("SELECT * FROM business_operations WHERE itemId = :itemId LIMIT 1")
+    suspend fun getById(itemId: String): BusinessOperationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: BusinessOperationEntity)
+}
+
+@Dao
+interface SyncedDeviceDao {
+    @Query("SELECT * FROM synced_devices ORDER BY revoked ASC, lastSyncAtMs DESC")
+    fun observeAll(): Flow<List<SyncedDeviceEntity>>
+
+    @Query("SELECT * FROM synced_devices WHERE deviceId = :deviceId LIMIT 1")
+    suspend fun getById(deviceId: String): SyncedDeviceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(device: SyncedDeviceEntity)
+}
+
+@Dao
+interface DriveVideoJobDao {
+    @Query("SELECT * FROM drive_video_jobs ORDER BY updatedAtMs DESC LIMIT 200")
+    fun observeAll(): Flow<List<DriveVideoJobEntity>>
+
+    @Query("SELECT * FROM drive_video_jobs ORDER BY updatedAtMs DESC")
+    suspend fun getAllOnce(): List<DriveVideoJobEntity>
+
+    @Query("SELECT * FROM drive_video_jobs WHERE jobId = :jobId LIMIT 1")
+    suspend fun getById(jobId: String): DriveVideoJobEntity?
+
+    @Query("SELECT * FROM drive_video_jobs WHERE driveFileId = :driveFileId LIMIT 1")
+    suspend fun findByDriveFileId(driveFileId: String): DriveVideoJobEntity?
+
+    @Query("SELECT * FROM drive_video_jobs WHERE sourceSha256 = :sha256 AND sourceSha256 != '' LIMIT 1")
+    suspend fun findBySha256(sha256: String): DriveVideoJobEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(job: DriveVideoJobEntity)
+}
+
+@Dao
+interface FeatureAcceptanceDao {
+    @Query("SELECT * FROM feature_acceptance_states ORDER BY moduleRange ASC")
+    fun observeAll(): Flow<List<FeatureAcceptanceEntity>>
+
+    @Query("SELECT * FROM feature_acceptance_states ORDER BY moduleRange ASC")
+    suspend fun getAllOnce(): List<FeatureAcceptanceEntity>
+
+    @Query("SELECT * FROM feature_acceptance_states WHERE featureKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): FeatureAcceptanceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfMissing(items: List<FeatureAcceptanceEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: FeatureAcceptanceEntity)
+}
+
+

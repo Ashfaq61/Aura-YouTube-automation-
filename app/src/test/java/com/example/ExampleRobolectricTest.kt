@@ -36,10 +36,17 @@ import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubWorkflowRun
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.YouTubeApiClient
+import com.example.core.ApkSelfUpdateManager
+import com.example.core.BackupManager
+import com.example.data.remote.GoogleDriveClient
+import com.example.enterprise.EnterpriseOperationsEngine
+import com.example.media.DriveToYouTubeFactory
 import com.example.skills.AuraSkillOsEngine
 import com.google.firebase.firestore.FirebaseFirestore
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.DeflaterOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -65,11 +72,13 @@ class ExampleRobolectricTest {
         }
         assertEquals(AgentRole.CEO_AGENT, AgentRole.fromRaw("UNKNOWN_ROLE"))
 
-        assertEquals(22, AURA_20_SCREENS.size)
+        assertEquals(24, AURA_20_SCREENS.size)
         val uniqueRoutes = AURA_20_SCREENS.map { it.route }.toSet()
-        assertEquals(22, uniqueRoutes.size)
+        assertEquals(24, uniqueRoutes.size)
         assertTrue("github" in uniqueRoutes)
         assertTrue("skill_os" in uniqueRoutes)
+        assertTrue("enterprise" in uniqueRoutes)
+        assertTrue("drive_reels" in uniqueRoutes)
     }
 
     @Test
@@ -423,6 +432,92 @@ class ExampleRobolectricTest {
             val bench = engine.runAgentBenchmarkAndLearn("engineering-ai-engineer", "Compile SEO matrix", simulateMissingSkill = true).getOrThrow()
             assertTrue(bench.afterScore > bench.beforeScore)
             assertTrue(bench.passed)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `modules 46-58 enterprise gate, vault rotation, apk verification, pdf flate extraction, and drive reels copyright gate`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AuraLocalDb::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            AuraLocalDb.seedEnterpriseV6CatalogIfNeeded(db)
+            val schedules = db.globalScheduleDao().getEnabledOnce()
+            assertTrue(schedules.size >= 6)
+            assertEquals("HIGH", schedules.first().priority)
+
+            val vault = CryptoVault(context)
+            // Redaction check (M49)
+            val redacted = CryptoVault.redactSecretsForLogs("Auth Bearer secret_token_12345678 and AIzaSy1234567890123456789012345")
+            assertFalse(redacted.contains("secret_token_12345678"))
+            assertFalse(redacted.contains("AIzaSy1234567890123456789012345"))
+
+            // PDF FlateDecode + /URI extraction (M58)
+            val driveClient = GoogleDriveClient(vault)
+            val compressedStream = ByteArrayOutputStream().use { baos ->
+                DeflaterOutputStream(baos).use { def ->
+                    def.write("Check /URI (https://drive.google.com/file/d/1ZxYvWuTsRqPoNmLk/view) now".toByteArray())
+                }
+                baos.toByteArray()
+            }
+            val syntheticPdf = "%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n".toByteArray() +
+                compressedStream +
+                "\nendstream\nendobj\n".toByteArray()
+            val extracted = driveClient.extractLinksFromPdfBytes(syntheticPdf)
+            assertTrue(extracted.any { it.contains("1ZxYvWuTsRqPoNmLk") })
+
+            // 12-Category detection + non-cropped center-fit + copyright upload gate (M58)
+            val modelClient = ModelProviderClient(vault, db.providerConfigDao())
+            val ytClient = YouTubeApiClient(vault)
+            val videoEngine = AuraVideoEngine(context, VoiceAndVideoEngine(context), modelClient)
+            val factory = DriveToYouTubeFactory(context, db, null, driveClient, modelClient, ytClient, videoEngine)
+            assertEquals("Cricket Reels", factory.detectCategory("babar_azam_psl_six.mp4"))
+            assertEquals("Islamic and Quran Reminders", factory.detectCategory("ramadan_quran_reminder.mov"))
+            assertEquals("Chef Reels", factory.detectCategory("chicken_biryani_recipe.mp4"))
+
+            val queued = factory.discoverAndQueueDriveFiles(
+                listOf(
+                    com.example.data.remote.DriveFileItem(
+                        id = "drv_file_01",
+                        name = "tiktok_watermark_cooking.mp4",
+                        mimeType = "video/mp4",
+                        sizeBytes = 2048L,
+                        md5Checksum = "",
+                        modifiedTime = "",
+                        webViewLink = "https://drive.google.com/file/d/drv_file_01/view"
+                    )
+                ),
+                emptyList()
+            ).first()
+            assertTrue(queued.copyrightRiskFlag)
+            val blockedPublish = factory.publishEditedReelToYouTube(queued, "private", null)
+            assertTrue(blockedPublish.isFailure)
+
+            // Enterprise Gate: Business financial approval & Production Acceptance Gate (M56 & Gate)
+            val apkMgr = ApkSelfUpdateManager(context, db)
+            val enterprise = EnterpriseOperationsEngine(
+                context = context,
+                localDb = db,
+                firestore = null,
+                vault = vault,
+                modelClient = modelClient,
+                backendClient = BackendSyncClient(vault),
+                apkSelfUpdateManager = apkMgr,
+                driveClient = driveClient,
+                backupManager = BackupManager(context, db)
+            )
+            val finOp = enterprise.createBusinessOpportunity("SAAS", "Paid Ad Test", "Sponsor test", 300.0, 40.0, true)
+            assertTrue(enterprise.executeBusinessOperation(finOp.itemId, ownerExplicitlyApproved = false).isFailure)
+            assertTrue(enterprise.executeBusinessOperation(finOp.itemId, ownerExplicitlyApproved = true).isSuccess)
+
+            // Final Production Acceptance Gate must refuse ACTIVE if testStatus == PENDING
+            val pendingGate = enterprise.setFeatureAcceptanceStatus("cloud_brain", "ACTIVE", "PENDING")
+            assertTrue(pendingGate.isFailure)
+            val passedGate = enterprise.setFeatureAcceptanceStatus("cloud_brain", "ACTIVE", "PASSED")
+            assertTrue(passedGate.isSuccess)
         } finally {
             db.close()
         }

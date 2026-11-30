@@ -408,5 +408,115 @@ test('modules 26-45 skill os enforces test-gated creation, security scan, upgrad
   }
 });
 
+test('modules 46-57 enterprise backend enforces A2A network, scheduler dedupe, recovery, business financial gate, device revocation & acceptance gate', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-ent-'));
+  const { server } = createAuraBackendServer({
+    stateFilePath: path.join(dir, 'queue.json'),
+    agencyStateFilePath: path.join(dir, 'agency.json'),
+    skillStateFilePath: path.join(dir, 'skills.json'),
+    enterpriseStateFilePath: path.join(dir, 'enterprise.json')
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // 1. A2A network discovery, registration & structured discussion
+    const a2aList = await (await fetch(`${base}/api/a2a/agents?query=drive`)).json();
+    assert.ok(a2aList.agents.length >= 1);
+    const discRes = await fetch(`${base}/api/a2a/discuss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromAgentId: 'a2a-youtube-strategist',
+        toAgentId: 'agntcy-drive-editor',
+        topic: 'Drive Shorts Pipeline Optimization',
+        content: 'Use 9:16 blurred backdrop + Urdu subtitles for 28% higher retention.'
+      })
+    });
+    assert.equal(discRes.status, 201);
+
+    // 2. Global Priority Scheduler deduplication & execution
+    const schedDup = await fetch(`${base}/api/scheduler/schedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Google Drive to YouTube Reels Scan', priority: 'HIGH' })
+    });
+    assert.equal((await schedDup.json()).deduplicated, true);
+    const runDue = await fetch(`${base}/api/scheduler/run-due`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(runDue.status, 200);
+    assert.ok((await runDue.json()).triggered.length >= 5);
+
+    // 3. Disaster recovery self-healing
+    const healRes = await fetch(`${base}/api/recovery/heal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ component: 'DRIVE_SYNC', errorMessage: 'Simulated socket reset' })
+    });
+    assert.equal(healRes.status, 200);
+    assert.equal((await healRes.json()).report.status, 'HEALED');
+
+    // 4. Business operations financial commitment gate
+    const bizProp = await (await fetch(`${base}/api/business/propose`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Cloud GPU Cluster Subscription', estimatedCostUsd: 49.0, isFinancialCommitment: true })
+    })).json();
+    const blockedSpend = await fetch(`${base}/api/business/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: bizProp.item.itemId, ownerApproved: false })
+    });
+    assert.equal(blockedSpend.status, 403);
+    const approvedSpend = await fetch(`${base}/api/business/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: bizProp.item.itemId, ownerApproved: true })
+    });
+    assert.equal(approvedSpend.status, 200);
+
+    // 5. Multi-device sync & remote revocation
+    const devRes = await (await fetch(`${base}/api/devices/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'pixel_owner_01', deviceName: 'Pixel 9 Pro', platform: 'ANDROID' })
+    })).json();
+    assert.equal(devRes.device.revoked, false);
+    const syncOk = await fetch(`${base}/api/sync/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'pixel_owner_01', stateVersion: 2, payload: { skills: 19 } })
+    });
+    assert.equal(syncOk.status, 200);
+    await fetch(`${base}/api/devices/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'pixel_owner_01' })
+    });
+    const syncRevoked = await fetch(`${base}/api/sync/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'pixel_owner_01', stateVersion: 3 })
+    });
+    assert.equal(syncRevoked.status, 401);
+
+    // 6. Final Production Acceptance Gate blocks ACTIVE if tests did not pass
+    const gateBlock = await fetch(`${base}/api/acceptance/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'drive_to_youtube', status: 'ACTIVE', testStatus: 'PENDING' })
+    });
+    assert.equal(gateBlock.status, 409);
+    const gatePass = await fetch(`${base}/api/acceptance/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'drive_to_youtube', status: 'ACTIVE', testStatus: 'PASSED' })
+    });
+    assert.equal(gatePass.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+
 
 

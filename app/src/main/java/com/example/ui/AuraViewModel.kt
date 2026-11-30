@@ -16,15 +16,22 @@ import com.example.agents.BuildDiagnosisResult
 import com.example.agents.BuildEngineerAgent
 import com.example.agents.DiscoveredExternalAgent
 import com.example.automation.AuraAutomationController
+import com.example.core.ApkSelfUpdateManager
 import com.example.core.BackupManager
 import com.example.core.CryptoVault
+import com.example.data.local.A2AAgentMessageEntity
 import com.example.data.local.AgencyAgentEntity
 import com.example.data.local.AgencyVersionHistoryEntity
 import com.example.data.local.AgentConversationLogEntity
 import com.example.data.local.AgentSkillProfileEntity
+import com.example.data.local.ApkUpdateRecordEntity
 import com.example.data.local.AuraLocalDb
 import com.example.data.local.BuildRepairHistoryEntity
+import com.example.data.local.BusinessOperationEntity
 import com.example.data.local.ChannelScheduleEntity
+import com.example.data.local.DriveVideoJobEntity
+import com.example.data.local.FeatureAcceptanceEntity
+import com.example.data.local.GlobalScheduleEntity
 import com.example.data.local.KnowledgeGraphNodeEntity
 import com.example.data.local.LocalAnalyticsSnapshotEntity
 import com.example.data.local.LocalJobQueueEntity
@@ -36,6 +43,7 @@ import com.example.data.local.SkillBenchmarkLogEntity
 import com.example.data.local.SkillEntity
 import com.example.data.local.SkillVersionHistoryEntity
 import com.example.data.local.SkillWorkflowEntity
+import com.example.data.local.SyncedDeviceEntity
 import com.example.data.local.TelemetryMetricEntity
 import com.example.data.local.ToolUpgradeHistoryEntity
 import com.example.data.model.AgentMessageRecord
@@ -54,16 +62,22 @@ import com.example.data.remote.AuraFirestoreRepository
 import com.example.data.remote.BackendHealthSnapshot
 import com.example.data.remote.BackendJobSummary
 import com.example.data.remote.BackendSyncClient
+import com.example.data.remote.DriveFileItem
+import com.example.data.remote.DriveFolderItem
 import com.example.data.remote.GitHubAccountInfo
 import com.example.data.remote.GitHubClient
 import com.example.data.remote.GitHubCommitSummary
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubRepoSummary
 import com.example.data.remote.GitHubWorkflowRun
+import com.example.data.remote.GoogleDriveClient
 import com.example.data.remote.ModelProviderClient
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.VerifiedApkResult
 import com.example.data.remote.YouTubeApiClient
+import com.example.enterprise.EnterpriseOperationsEngine
+import com.example.media.AuraVideoEngine
+import com.example.media.DriveToYouTubeFactory
 import com.example.media.VoiceAndVideoEngine
 import com.example.skills.AuraSkillOsEngine
 import com.example.skills.DiscoveredSkillCandidate
@@ -107,7 +121,11 @@ class AuraViewModel(
     private val agencyEngine: AgencyAgentEngine,
     private val buildEngineer: BuildEngineerAgent,
     private val skillEngine: AuraSkillOsEngine,
-    private val backupManager: BackupManager
+    private val backupManager: BackupManager,
+    private val apkSelfUpdateManager: ApkSelfUpdateManager,
+    val driveClient: GoogleDriveClient,
+    private val driveToYouTubeFactory: DriveToYouTubeFactory,
+    private val enterpriseEngine: EnterpriseOperationsEngine
 ) : ViewModel() {
 
     private fun <T> Flow<T>.toUiStateFlow(): StateFlow<UiState<T>> =
@@ -305,6 +323,50 @@ class AuraViewModel(
     private val _lastWorkflowExport = MutableStateFlow("")
     val lastWorkflowExport: StateFlow<String> = _lastWorkflowExport.asStateFlow()
 
+    // Modules 46-58 Enterprise & Drive Reels StateFlows
+    val a2aMessages: StateFlow<List<A2AAgentMessageEntity>> =
+        localDb.a2aAgentMessageDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val globalSchedules: StateFlow<List<GlobalScheduleEntity>> =
+        localDb.globalScheduleDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val apkUpdates: StateFlow<List<ApkUpdateRecordEntity>> =
+        localDb.apkUpdateRecordDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val businessOps: StateFlow<List<BusinessOperationEntity>> =
+        localDb.businessOperationDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val syncedDevices: StateFlow<List<SyncedDeviceEntity>> =
+        localDb.syncedDeviceDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val driveVideoJobs: StateFlow<List<DriveVideoJobEntity>> =
+        localDb.driveVideoJobDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val featureAcceptance: StateFlow<List<FeatureAcceptanceEntity>> =
+        localDb.featureAcceptanceDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _driveConnected = MutableStateFlow(driveClient.isConnected())
+    val driveConnected: StateFlow<Boolean> = _driveConnected.asStateFlow()
+
+    private val _driveFolders = MutableStateFlow<List<DriveFolderItem>>(emptyList())
+    val driveFolders: StateFlow<List<DriveFolderItem>> = _driveFolders.asStateFlow()
+
+    private val _driveFiles = MutableStateFlow<List<DriveFileItem>>(emptyList())
+    val driveFiles: StateFlow<List<DriveFileItem>> = _driveFiles.asStateFlow()
+
+    private val _extractedPdfLinks = MutableStateFlow<List<String>>(emptyList())
+    val extractedPdfLinks: StateFlow<List<String>> = _extractedPdfLinks.asStateFlow()
+
+    private val _lastRecoveryReport = MutableStateFlow("")
+    val lastRecoveryReport: StateFlow<String> = _lastRecoveryReport.asStateFlow()
+
     init {
         viewModelScope.launch {
             runCatching { AuraLocalDb.seedDefaultProvidersIfNeeded(localDb) }
@@ -313,6 +375,8 @@ class AuraViewModel(
                 .onFailure { Log.w(TAG, "Agency catalog seeding skipped: ${it.message}") }
             runCatching { AuraLocalDb.seedSkillOsCatalogIfNeeded(localDb) }
                 .onFailure { Log.w(TAG, "Skill OS catalog seeding skipped: ${it.message}") }
+            runCatching { AuraLocalDb.seedEnterpriseV6CatalogIfNeeded(localDb) }
+                .onFailure { Log.w(TAG, "Enterprise v6 catalog seeding skipped: ${it.message}") }
             runCatching {
                 val p = (companyProfileState.value as? UiState.Success)?.data
                 skillEngine.collectLiveResourceTelemetry(p?.dailyBudgetUsd ?: 20.0, p?.spentTodayUsd ?: 0.0)
@@ -369,6 +433,21 @@ class AuraViewModel(
     }
 
     fun handleOAuthRedirect(uri: Uri) {
+        if (uri.getQueryParameter("state") == GoogleDriveClient.OAUTH_STATE) {
+            launchTask("Google Drive OAuth") {
+                val res = driveClient.handleOAuthRedirectUri(uri)
+                if (res.isSuccess) {
+                    _driveConnected.value = true
+                    _driveFolders.value = driveClient.listFolders().getOrDefault(emptyList())
+                    _driveFiles.value = driveClient.listMediaAndPdfs().getOrDefault(emptyList())
+                    firestore.appendAuditLog("DRIVE", "GOOGLE_DRIVE_OAUTH", "Connected Google Drive", "Folders=${_driveFolders.value.size}", "SUCCESS")
+                    _statusBanner.value = "Google Drive connected (${_driveFiles.value.size} files found)."
+                } else {
+                    _statusBanner.value = "Drive OAuth failed: ${res.exceptionOrNull()?.message}"
+                }
+            }
+            return
+        }
         launchTask("YouTube OAuth") {
             val res = youtubeClient.handleOAuthRedirectUri(uri)
             if (res.isSuccess) {
@@ -1531,6 +1610,281 @@ class AuraViewModel(
         }
     }
 
+    // region Modules 46-58: Enterprise Operations & Drive-to-YouTube Factory
+
+    fun runA2ADiscussion(topic: String, protocol: String = "A2A/1.0") {
+        launchTask("A2A Discussion") {
+            val res = enterpriseEngine.runA2AAgentDiscussion(topic, protocol)
+            _statusBanner.value = if (res.isSuccess) {
+                "Agent consensus reached (${res.getOrThrow().size} structured turns)."
+            } else {
+                "A2A error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun runGlobalSchedulerCycle(forceRunAll: Boolean = false) {
+        val emergencyStopped = (companyProfileState.value as? UiState.Success)?.data?.emergencyStopActive == true
+        launchTask("Priority Scheduler") {
+            val res = enterpriseEngine.executePrioritizedScheduleCycle(emergencyStopped, forceRunAll)
+            _statusBanner.value = if (res.isSuccess) {
+                "Executed ${res.getOrThrow().size} prioritized schedules."
+            } else {
+                "Scheduler blocked: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun saveGlobalSchedule(name: String, category: String, priority: String, cronExpression: String, enabled: Boolean) {
+        launchTask("Save Schedule") {
+            val s = enterpriseEngine.upsertSchedule(name, category, priority, cronExpression, enabled)
+            _statusBanner.value = "Saved deduplicated schedule '${s.name}' (${s.priority})."
+        }
+    }
+
+    fun runSelfHealingRecovery() {
+        launchTask("Self-Healing Recovery") {
+            val report = enterpriseEngine.runDisasterRecoveryAndSelfHeal()
+            _lastRecoveryReport.value = report
+            _statusBanner.value = "Disaster recovery & checkpoint backup completed."
+        }
+    }
+
+    fun verifyAndLaunchLastApkUpdate() {
+        val candidate = _lastVerifiedApk.value
+        if (candidate == null) {
+            _statusBanner.value = "Download & verify a GitHub APK build first."
+            return
+        }
+        launchTask("APK Self-Update") {
+            val res = apkSelfUpdateManager.prepareAndLaunchInstallerPrompt(candidate.file, candidate.sha256)
+            _statusBanner.value = if (res.isSuccess) {
+                "APK verified, backup saved, & Android installer launched."
+            } else {
+                "Update rejected: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun flagApkRollback(record: ApkUpdateRecordEntity) {
+        launchTask("Rollback Record") {
+            apkSelfUpdateManager.markRollbackRequired(record, "Owner flagged rollback")
+            _statusBanner.value = "Marked ${record.versionTag} for rollback to backup."
+        }
+    }
+
+    fun createBusinessProposal(
+        type: String,
+        title: String,
+        summary: String,
+        projectedRev: Double,
+        estCost: Double,
+        isFinancial: Boolean
+    ) {
+        launchTask("Business Proposal") {
+            val op = enterpriseEngine.createBusinessOpportunity(type, title, summary, projectedRev, estCost, isFinancial)
+            _statusBanner.value = "Drafted '${op.title}' (${op.status})."
+        }
+    }
+
+    fun executeBusinessOp(itemId: String, ownerApproved: Boolean) {
+        launchTask("Execute Business Op") {
+            val res = enterpriseEngine.executeBusinessOperation(itemId, ownerApproved)
+            _statusBanner.value = if (res.isSuccess) {
+                "Executed '${res.getOrThrow().title}'."
+            } else {
+                "Blocked: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun registerThisDevice(deviceName: String) {
+        launchTask("Register Device") {
+            val dev = enterpriseEngine.registerOrSyncCurrentDevice(deviceName)
+            _statusBanner.value = "Synced device '${dev.deviceName}' (v${dev.stateVersion})."
+        }
+    }
+
+    fun revokeSyncedDevice(deviceId: String) {
+        launchTask("Revoke Device") {
+            val res = enterpriseEngine.revokeDeviceAndTokens(deviceId)
+            _statusBanner.value = if (res.isSuccess) "Revoked device access & rotated session slots." else "Revoke failed"
+        }
+    }
+
+    fun runAcceptanceVerificationProbe() {
+        launchTask("Acceptance Probe") {
+            val list = enterpriseEngine.runRuntimeAcceptanceProbe()
+            _statusBanner.value = "Acceptance Gate updated: ${list.count { it.status == "ACTIVE" }} ACTIVE / ${list.size} modules."
+        }
+    }
+
+    fun attemptActivateFeature(featureKey: String) {
+        launchTask("Activate Feature Gate") {
+            val item = localDb.featureAcceptanceDao().getByKey(featureKey)
+            val testStatus = item?.testStatus ?: "PENDING"
+            val res = enterpriseEngine.setFeatureAcceptanceStatus(featureKey, "ACTIVE", testStatus)
+            _statusBanner.value = if (res.isSuccess) {
+                "${res.getOrThrow().featureName} marked ACTIVE."
+            } else {
+                res.exceptionOrNull()?.message ?: "Gate blocked activation"
+            }
+        }
+    }
+
+    fun launchDriveOAuth(oauthClientIdOverride: String = "") {
+        val res = driveClient.launchDriveOAuthPkceFlow(app, oauthClientIdOverride)
+        if (res.isFailure) {
+            _statusBanner.value = res.exceptionOrNull()?.message ?: "Unable to open Google Drive OAuth"
+        }
+    }
+
+    fun disconnectDrive() {
+        driveClient.disconnect()
+        _driveConnected.value = false
+        _driveFolders.value = emptyList()
+        _driveFiles.value = emptyList()
+        _statusBanner.value = "Google Drive OAuth disconnected."
+    }
+
+    fun refreshDriveWorkspace(folderId: String? = null) {
+        launchTask("Browse Google Drive") {
+            val foldersRes = driveClient.listFolders()
+            if (foldersRes.isSuccess) _driveFolders.value = foldersRes.getOrThrow()
+            val filesRes = driveClient.listMediaAndPdfs(folderId)
+            if (filesRes.isSuccess) {
+                _driveFiles.value = filesRes.getOrThrow()
+                _statusBanner.value = "Loaded ${_driveFiles.value.size} Drive videos/PDFs."
+            } else {
+                _statusBanner.value = "Drive error: ${filesRes.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun queueDriveVideoItem(item: DriveFileItem, folderHint: String = "") {
+        val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
+        launchTask("Queue Drive Video") {
+            val created = driveToYouTubeFactory.discoverAndQueueDriveFiles(listOf(item), channels, folderHint)
+            _statusBanner.value = if (created.isNotEmpty()) {
+                "Queued ${created.first().originalFilename} (${created.first().detectedCategory})."
+            } else {
+                "Duplicate skipped: ${item.name} is already queued."
+            }
+        }
+    }
+
+    fun ingestDrivePdf(item: DriveFileItem) {
+        val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
+        launchTask("Extract PDF Links") {
+            val res = driveToYouTubeFactory.ingestPdfLinkSheet(item.id, item.name, channels)
+            _statusBanner.value = if (res.isSuccess) {
+                "Extracted & queued ${res.getOrThrow().size} video URLs from ${item.name}."
+            } else {
+                "PDF extraction error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun ingestManualPdfOrUrl(titleHint: String, rawTextOrUrl: String) {
+        val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
+        launchTask("Extract Links") {
+            val links = driveClient.extractLinksFromPdfBytes(rawTextOrUrl.toByteArray())
+            _extractedPdfLinks.value = links
+            val fakeItems = links.mapIndexed { idx, u ->
+                val did = driveClient.extractDriveFileIdFromUrl(u) ?: "url_${UUID.randomUUID().toString().take(8)}"
+                DriveFileItem(
+                    id = did,
+                    name = "${titleHint.ifBlank { "drive_reel" }.replace(' ', '_')}_${idx + 1}.mp4",
+                    mimeType = "video/mp4",
+                    sizeBytes = 0L,
+                    md5Checksum = "",
+                    modifiedTime = "",
+                    webViewLink = u
+                )
+            }
+            val queued = driveToYouTubeFactory.discoverAndQueueDriveFiles(fakeItems, channels, titleHint)
+            _statusBanner.value = "Extracted ${links.size} links -> queued ${queued.size} new Reels."
+        }
+    }
+
+    fun downloadDriveJob(job: DriveVideoJobEntity) {
+        launchTask("Download Drive Reel") {
+            val res = driveToYouTubeFactory.downloadAndVerifyJob(job)
+            _statusBanner.value = if (res.isSuccess) {
+                "Downloaded & verified ${res.getOrThrow().originalFilename}."
+            } else {
+                "Download error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun editDriveJob(job: DriveVideoJobEntity, languageLabel: String = "English + Urdu") {
+        launchTask("Edit 9:16 Reel") {
+            val res = driveToYouTubeFactory.editAndOptimizeReel(job, languageLabel)
+            _statusBanner.value = if (res.isSuccess) {
+                val j = res.getOrThrow()
+                "Edited 9:16 Short + SRT + Thumb ready (${j.uploadStatus})."
+            } else {
+                "Edit failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun setDriveJobRightsAuthorized(jobId: String, authorized: Boolean) {
+        launchTask("Rights Authorization") {
+            val updated = driveToYouTubeFactory.authorizeRightsAndMarkReady(jobId, authorized)
+            _statusBanner.value = if (updated != null) {
+                if (authorized) "Rights confirmed for ${updated.originalFilename}." else "Rights cleared; upload locked."
+            } else {
+                "Job not found"
+            }
+        }
+    }
+
+    fun updateDriveJobCategoryAndChannel(job: DriveVideoJobEntity, category: String, channelId: String) {
+        launchTask("Update Category") {
+            val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
+            val (matchedCh, playlist) = driveToYouTubeFactory.assignChannelAndPlaylist(category, channels)
+            localDb.driveVideoJobDao().upsert(
+                job.copy(
+                    detectedCategory = category,
+                    assignedChannelId = channelId.ifBlank { matchedCh },
+                    assignedPlaylistId = playlist,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+            _statusBanner.value = "Assigned category '$category'."
+        }
+    }
+
+    fun publishDriveJob(job: DriveVideoJobEntity, visibility: String, scheduledIso: String) {
+        val profile = (companyProfileState.value as? UiState.Success)?.data
+        if (profile?.emergencyStopActive == true) {
+            _statusBanner.value = "Emergency Stop active. Publishing blocked."
+            return
+        }
+        launchTask("Upload Drive Reel") {
+            val res = driveToYouTubeFactory.publishEditedReelToYouTube(job, visibility, scheduledIso.trim().ifBlank { null })
+            _statusBanner.value = if (res.isSuccess) {
+                "Published Short: ${res.getOrThrow().youtubeUrl}"
+            } else {
+                "Publish blocked: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun syncDriveJobAnalytics(job: DriveVideoJobEntity) {
+        launchTask("Reels Analytics") {
+            val res = driveToYouTubeFactory.refreshYouTubePerformanceMetrics(job)
+            _statusBanner.value = if (res.isSuccess) {
+                val r = res.getOrThrow()
+                "Synced: ${r.viewsCount} views • ${r.retentionPercent.toInt()}% est. retention"
+            } else {
+                "Analytics error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
     // endregion
 
     companion object {
@@ -1557,6 +1911,7 @@ class AuraViewModel(
                 val backendClient = BackendSyncClient(vault)
                 val gitHubClient = GitHubClient(app, vault)
                 val mediaEngine = VoiceAndVideoEngine(app)
+                val auraVideoEngine = AuraVideoEngine(app, mediaEngine, modelClient)
                 val orchestrator = AgentOrchestrator(
                     context = app,
                     firestore = firestoreRepo,
@@ -1593,6 +1948,28 @@ class AuraViewModel(
                     backendClient = backendClient
                 )
                 val backupManager = BackupManager(app, localDb)
+                val apkSelfUpdateManager = ApkSelfUpdateManager(app, localDb)
+                val driveClient = GoogleDriveClient(vault)
+                val driveToYouTubeFactory = DriveToYouTubeFactory(
+                    context = app,
+                    localDb = localDb,
+                    firestore = firestoreRepo,
+                    driveClient = driveClient,
+                    modelClient = modelClient,
+                    youtubeClient = ytClient,
+                    auraVideoEngine = auraVideoEngine
+                )
+                val enterpriseEngine = EnterpriseOperationsEngine(
+                    context = app,
+                    localDb = localDb,
+                    firestore = firestoreRepo,
+                    vault = vault,
+                    modelClient = modelClient,
+                    backendClient = backendClient,
+                    apkSelfUpdateManager = apkSelfUpdateManager,
+                    driveClient = driveClient,
+                    backupManager = backupManager
+                )
                 AuraViewModel(
                     app = app,
                     currentUserId = currentUserId,
@@ -1607,7 +1984,11 @@ class AuraViewModel(
                     agencyEngine = agencyEngine,
                     buildEngineer = buildEngineer,
                     skillEngine = skillEngine,
-                    backupManager = backupManager
+                    backupManager = backupManager,
+                    apkSelfUpdateManager = apkSelfUpdateManager,
+                    driveClient = driveClient,
+                    driveToYouTubeFactory = driveToYouTubeFactory,
+                    enterpriseEngine = enterpriseEngine
                 )
             }
         }

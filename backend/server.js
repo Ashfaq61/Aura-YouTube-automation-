@@ -5,6 +5,7 @@ import { PersistentJobQueue } from './queueStore.js';
 import { routeWithFallback } from './providerRouter.js';
 import { AgencyRuntimeStore } from './agencyEngine.js';
 import { SkillOsStore, SKILL_CATEGORIES } from './skillOsEngine.js';
+import { EnterpriseRuntimeStore } from './enterpriseEngine.js';
 import { inspectGitWorkspace, runBackendTestGate, commitAndPushWithVerification, scanFilesForSecrets } from './gitOps.js';
 
 const execFileAsync = promisify(execFile);
@@ -55,11 +56,13 @@ export function createAuraBackendServer({
   stateFilePath,
   agencyStateFilePath,
   skillStateFilePath,
+  enterpriseStateFilePath,
   bearerToken = process.env.AURA_COMPANION_TOKEN || ''
 } = {}) {
   const queue = new PersistentJobQueue(stateFilePath);
   const agency = new AgencyRuntimeStore(agencyStateFilePath);
   const skillOs = new SkillOsStore(skillStateFilePath);
+  const enterprise = new EnterpriseRuntimeStore(enterpriseStateFilePath);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -374,13 +377,104 @@ export function createAuraBackendServer({
         return sendJson(res, 200, skillOs.getResourceTelemetry());
       }
 
+      if (req.method === 'GET' && pathname === '/api/a2a/agents') {
+        const query = urlObj.searchParams.get('query') || '';
+        return sendJson(res, 200, { agents: enterprise.discoverExternalAgents(query) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/a2a/agents') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, { agent: enterprise.registerA2AAgent(body) });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/a2a/messages') {
+        return sendJson(res, 200, { messages: enterprise.state.a2aMessages || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/a2a/discuss') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, { message: enterprise.postA2ADiscussion(body) });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/scheduler/jobs') {
+        return sendJson(res, 200, { schedules: enterprise.state.schedules || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/scheduler/schedule') {
+        const body = await readJsonBody(req);
+        const r = enterprise.upsertSchedule(body);
+        return sendJson(res, r.deduplicated ? 200 : 201, r);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/scheduler/run-due') {
+        if (queue.isEmergencyStopped()) return sendJson(res, 423, { error: 'EMERGENCY_STOP_ACTIVE' });
+        const triggered = enterprise.runPrioritySchedules(queue);
+        return sendJson(res, 200, { triggered });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/recovery/incidents') {
+        return sendJson(res, 200, { incidents: enterprise.state.incidents || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/recovery/heal') {
+        const body = await readJsonBody(req);
+        const report = enterprise.recordAndHealIncident({ ...body, queueStore: queue });
+        return sendJson(res, 200, { report });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/business/items') {
+        return sendJson(res, 200, { items: enterprise.state.businessItems || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/business/propose') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, { item: enterprise.createBusinessProposal(body) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/business/approve') {
+        const body = await readJsonBody(req);
+        const r = enterprise.executeBusinessItem(body.itemId, Boolean(body.ownerApproved));
+        return sendJson(res, r.ok ? 200 : (r.status || 400), r);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/devices') {
+        return sendJson(res, 200, { devices: enterprise.state.devices || [], snapshots: enterprise.state.syncSnapshots || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/devices/register') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, { device: enterprise.registerDevice(body) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/devices/revoke') {
+        const body = await readJsonBody(req);
+        const r = enterprise.revokeDevice(body.deviceId);
+        return sendJson(res, r.ok ? 200 : (r.status || 400), r);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/sync/state') {
+        const body = await readJsonBody(req);
+        const r = enterprise.syncWorkspaceState(body);
+        return sendJson(res, r.ok ? 200 : (r.status || 400), r);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/acceptance/gate') {
+        return sendJson(res, 200, { items: enterprise.state.acceptanceGate || [] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/acceptance/verify') {
+        const body = await readJsonBody(req);
+        const r = enterprise.updateAcceptanceFeature(body);
+        return sendJson(res, r.ok ? 200 : (r.status || 400), r);
+      }
+
       return sendJson(res, 404, { error: 'Route not found' });
     } catch (err) {
       return sendJson(res, 500, { error: err?.message || 'Internal error' });
     }
   });
 
-  return { server, queue, agency, skillOs };
+  return { server, queue, agency, skillOs, enterprise };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

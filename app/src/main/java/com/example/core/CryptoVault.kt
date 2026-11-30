@@ -99,9 +99,37 @@ class CryptoVault(context: Context) {
 
     fun listConfiguredKeys(): Set<String> {
         return prefs.all.keys
-            .filter { it.startsWith(SECRET_PREFIX) }
+            .filter { it.startsWith(SECRET_PREFIX) && !it.startsWith("${SECRET_PREFIX}exp_") }
             .map { it.removePrefix(SECRET_PREFIX) }
             .toSet()
+    }
+
+    fun putSecretWithExpiry(key: String, plaintext: String, ttlMs: Long) {
+        putSecret(key, plaintext)
+        val expiresAt = System.currentTimeMillis() + ttlMs.coerceAtLeast(1000L)
+        prefs.edit().putLong("${EXPIRY_PREFIX}$key", expiresAt).commit()
+    }
+
+    fun isSecretExpired(key: String): Boolean {
+        val exp = prefs.getLong("${EXPIRY_PREFIX}$key", 0L)
+        return exp > 0L && System.currentTimeMillis() >= exp
+    }
+
+    fun rotateSecret(key: String, newPlaintext: String, ttlMs: Long? = null): Boolean {
+        if (newPlaintext.isBlank()) return false
+        if (ttlMs != null) putSecretWithExpiry(key, newPlaintext, ttlMs)
+        else putSecret(key, newPlaintext)
+        prefs.edit().putLong("${ROTATED_AT_PREFIX}$key", System.currentTimeMillis()).commit()
+        return true
+    }
+
+    fun revokeAllMatchingPrefix(prefix: String): Int {
+        val matching = listConfiguredKeys().filter { it.startsWith(prefix) }
+        matching.forEach {
+            deleteSecret(it)
+            prefs.edit().remove("${EXPIRY_PREFIX}$it").remove("${ROTATED_AT_PREFIX}$it").commit()
+        }
+        return matching.size
     }
 
     companion object {
@@ -110,6 +138,16 @@ class CryptoVault(context: Context) {
         private const val KEY_ALIAS = "aura_ai_master_aes_gcm_key"
         private const val PREFS_NAME = "aura_encrypted_vault_v1"
         private const val SECRET_PREFIX = "sec_"
+        private const val EXPIRY_PREFIX = "exp_"
+        private const val ROTATED_AT_PREFIX = "rot_"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+        fun redactSecretsForLogs(rawText: String): String {
+            return rawText
+                .replace(Regex("(AIzaSy[0-9A-Za-z\\-_]{20,})"), "[REDACTED_GOOGLE_KEY]")
+                .replace(Regex("(ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})"), "[REDACTED_GITHUB_TOKEN]")
+                .replace(Regex("(sk-[0-9A-Za-z]{20,})"), "[REDACTED_API_KEY]")
+                .replace(Regex("(?i)(Bearer\\s+)[A-Za-z0-9._\\-+/=]{12,}"), "$1[REDACTED_TOKEN]")
+        }
     }
 }

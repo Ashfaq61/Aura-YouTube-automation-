@@ -29,9 +29,16 @@ import org.json.JSONObject
         SkillBenchmarkLogEntity::class,
         KnowledgeGraphNodeEntity::class,
         TelemetryMetricEntity::class,
-        LocalizationGlossaryEntity::class
+        LocalizationGlossaryEntity::class,
+        A2AAgentMessageEntity::class,
+        GlobalScheduleEntity::class,
+        ApkUpdateRecordEntity::class,
+        BusinessOperationEntity::class,
+        SyncedDeviceEntity::class,
+        DriveVideoJobEntity::class,
+        FeatureAcceptanceEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AuraLocalDb : RoomDatabase() {
@@ -54,6 +61,13 @@ abstract class AuraLocalDb : RoomDatabase() {
     abstract fun knowledgeGraphDao(): KnowledgeGraphDao
     abstract fun telemetryMetricDao(): TelemetryMetricDao
     abstract fun localizationGlossaryDao(): LocalizationGlossaryDao
+    abstract fun a2aAgentMessageDao(): A2AAgentMessageDao
+    abstract fun globalScheduleDao(): GlobalScheduleDao
+    abstract fun apkUpdateRecordDao(): ApkUpdateRecordDao
+    abstract fun businessOperationDao(): BusinessOperationDao
+    abstract fun syncedDeviceDao(): SyncedDeviceDao
+    abstract fun driveVideoJobDao(): DriveVideoJobDao
+    abstract fun featureAcceptanceDao(): FeatureAcceptanceDao
 
     companion object {
         @Volatile
@@ -377,6 +391,150 @@ abstract class AuraLocalDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `a2a_agent_messages` (
+                        `messageId` TEXT NOT NULL,
+                        `threadId` TEXT NOT NULL,
+                        `protocol` TEXT NOT NULL,
+                        `fromAgentId` TEXT NOT NULL,
+                        `toAgentId` TEXT NOT NULL,
+                        `messageType` TEXT NOT NULL,
+                        `topic` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `confidenceScore` REAL NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`messageId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `global_schedules` (
+                        `scheduleId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `priority` TEXT NOT NULL,
+                        `cronExpression` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `lastCheckpointJson` TEXT NOT NULL,
+                        `runsCount` INTEGER NOT NULL,
+                        `lastRunAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`scheduleId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `apk_update_records` (
+                        `updateId` TEXT NOT NULL,
+                        `versionTag` TEXT NOT NULL,
+                        `versionCode` INTEGER NOT NULL,
+                        `packageId` TEXT NOT NULL,
+                        `apkSha256` TEXT NOT NULL,
+                        `signatureMatched` INTEGER NOT NULL,
+                        `localApkPath` TEXT NOT NULL,
+                        `backupPath` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`updateId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `business_operations` (
+                        `itemId` TEXT NOT NULL,
+                        `operationType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `projectedRevenueUsd` REAL NOT NULL,
+                        `estimatedCostUsd` REAL NOT NULL,
+                        `isFinancialCommitment` INTEGER NOT NULL,
+                        `ownerApproved` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`itemId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `synced_devices` (
+                        `deviceId` TEXT NOT NULL,
+                        `deviceName` TEXT NOT NULL,
+                        `platform` TEXT NOT NULL,
+                        `tokenFingerprint` TEXT NOT NULL,
+                        `stateVersion` INTEGER NOT NULL,
+                        `revoked` INTEGER NOT NULL,
+                        `lastSyncAtMs` INTEGER NOT NULL,
+                        `registeredAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`deviceId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `drive_video_jobs` (
+                        `jobId` TEXT NOT NULL,
+                        `driveFileId` TEXT NOT NULL,
+                        `sourcePdfFileId` TEXT NOT NULL,
+                        `sourceDownloadUrl` TEXT NOT NULL,
+                        `originalFilename` TEXT NOT NULL,
+                        `sourceSha256` TEXT NOT NULL,
+                        `localSourcePath` TEXT NOT NULL,
+                        `detectedCategory` TEXT NOT NULL,
+                        `assignedChannelId` TEXT NOT NULL,
+                        `assignedPlaylistId` TEXT NOT NULL,
+                        `editedFilePath` TEXT NOT NULL,
+                        `thumbnailPath` TEXT NOT NULL,
+                        `subtitleFilePath` TEXT NOT NULL,
+                        `editingOpsSummary` TEXT NOT NULL,
+                        `hookText` TEXT NOT NULL,
+                        `copyrightRiskFlag` INTEGER NOT NULL,
+                        `rightsAuthorized` INTEGER NOT NULL,
+                        `seoTitle` TEXT NOT NULL,
+                        `seoDescription` TEXT NOT NULL,
+                        `hashtagsCsv` TEXT NOT NULL,
+                        `visibility` TEXT NOT NULL,
+                        `scheduledPublishIso` TEXT NOT NULL,
+                        `youtubeVideoId` TEXT NOT NULL,
+                        `youtubeUrl` TEXT NOT NULL,
+                        `uploadStatus` TEXT NOT NULL,
+                        `viewsCount` INTEGER NOT NULL,
+                        `watchTimeMinutes` REAL NOT NULL,
+                        `retentionPercent` REAL NOT NULL,
+                        `retryCount` INTEGER NOT NULL,
+                        `lastError` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`jobId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `feature_acceptance_states` (
+                        `featureKey` TEXT NOT NULL,
+                        `moduleRange` TEXT NOT NULL,
+                        `featureName` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `testStatus` TEXT NOT NULL,
+                        `lastSuccessAtMs` INTEGER NOT NULL,
+                        `requiredPermissions` TEXT NOT NULL,
+                        `dependenciesCsv` TEXT NOT NULL,
+                        `knownLimitations` TEXT NOT NULL,
+                        PRIMARY KEY(`featureKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AuraLocalDb {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -384,7 +542,7 @@ abstract class AuraLocalDb : RoomDatabase() {
                     AuraLocalDb::class.java,
                     "aura_ai_company_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -858,6 +1016,35 @@ abstract class AuraLocalDb : RoomDatabase() {
                 )
             )
             db.knowledgeGraphDao().insertAllIfMissing(starterNodes)
+        }
+
+        suspend fun seedEnterpriseV6CatalogIfNeeded(db: AuraLocalDb) {
+            val defaultSchedules = listOf(
+                GlobalScheduleEntity("sched_research", "Continuous Niche & Trend Research", "RESEARCH", "HIGH", "0 */4 * * *", true),
+                GlobalScheduleEntity("sched_standup", "Daily Multi-Agent Standup & Consensus", "AGENT_MEETING", "HIGH", "0 8 * * *", true),
+                GlobalScheduleEntity("sched_drive_reels", "Google Drive to YouTube Reels Scan", "DRIVE_REELS", "HIGH", "0 10,16 * * *", true),
+                GlobalScheduleEntity("sched_repo_ci", "GitHub Repository & CI Monitor", "DEVOPS_CI", "NORMAL", "*/30 * * * *", true),
+                GlobalScheduleEntity("sched_weekly_qa", "Weekly QA & Improvement Report", "REPORT", "NORMAL", "0 9 * * 1", true),
+                GlobalScheduleEntity("sched_monthly_sec", "Monthly Security & Dependency Audit", "SECURITY", "LOW", "0 2 1 * *", true)
+            )
+            db.globalScheduleDao().insertAllIfMissing(defaultSchedules)
+
+            val defaultAcceptance = listOf(
+                FeatureAcceptanceEntity("cloud_brain", "M46", "24/7 Cloud Autonomous Brain", "TESTING", "PENDING", requiredPermissions = "INTERNET", dependenciesCsv = "BackendSyncClient"),
+                FeatureAcceptanceEntity("a2a_network", "M47", "Global A2A Agent Intelligence Network", "TESTING", "PENDING", requiredPermissions = "INTERNET", dependenciesCsv = "AgencyAgentEngine,EnterpriseOperationsEngine"),
+                FeatureAcceptanceEntity("model_router", "M48", "Universal API & Model Router", "TESTING", "PENDING", requiredPermissions = "INTERNET", dependenciesCsv = "ModelProviderClient"),
+                FeatureAcceptanceEntity("credential_vault", "M49", "Encrypted Credential & Identity Vault", "TESTING", "PENDING", requiredPermissions = "ANDROID_KEYSTORE", dependenciesCsv = "CryptoVault"),
+                FeatureAcceptanceEntity("apk_self_update", "M50", "Production APK Self-Update Engine", "TESTING", "PENDING", requiredPermissions = "REQUEST_INSTALL_PACKAGES", dependenciesCsv = "ApkSelfUpdateManager"),
+                FeatureAcceptanceEntity("github_devops", "M51", "Autonomous GitHub DevOps Factory", "TESTING", "PENDING", requiredPermissions = "INTERNET", dependenciesCsv = "GitHubClient,BuildEngineerAgent"),
+                FeatureAcceptanceEntity("youtube_growth", "M52", "YouTube Growth Intelligence Engine", "TESTING", "PENDING", requiredPermissions = "INTERNET", dependenciesCsv = "YouTubeApiClient,AuraVideoEngine"),
+                FeatureAcceptanceEntity("global_scheduler", "M53", "Global Autonomous Task Scheduler", "TESTING", "PENDING", requiredPermissions = "BACKGROUND_EXEC", dependenciesCsv = "GlobalScheduleDao"),
+                FeatureAcceptanceEntity("disaster_recovery", "M54", "Disaster Recovery & Self-Healing", "TESTING", "PENDING", requiredPermissions = "BACKUP_EXPORT", dependenciesCsv = "BackupManager"),
+                FeatureAcceptanceEntity("monitoring_center", "M55", "Central Monitoring & Audit Center", "TESTING", "PENDING", requiredPermissions = "AUDIT_LOG", dependenciesCsv = "AuraLocalDb"),
+                FeatureAcceptanceEntity("business_ops", "M56", "Autonomous Business Operations (Approval Gated)", "TESTING", "PENDING", requiredPermissions = "OWNER_APPROVAL", dependenciesCsv = "EnterpriseOperationsEngine"),
+                FeatureAcceptanceEntity("multi_device_sync", "M57", "Multi-Device Synchronization & Revocation", "TESTING", "PENDING", requiredPermissions = "INTERNET", dependenciesCsv = "SyncedDeviceDao"),
+                FeatureAcceptanceEntity("drive_to_youtube", "M58", "Google Drive to YouTube Reels Factory", "TESTING", "PENDING", requiredPermissions = "INTERNET,DRIVE_OAUTH,YOUTUBE_OAUTH", dependenciesCsv = "GoogleDriveClient,DriveToYouTubeFactory")
+            )
+            db.featureAcceptanceDao().insertAllIfMissing(defaultAcceptance)
         }
     }
 }
