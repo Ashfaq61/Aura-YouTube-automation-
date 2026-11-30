@@ -59,6 +59,25 @@ jobs:
             gradle assembleDebug
           fi
 
+      - name: Run Gradle Signing Report
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:signingReport
+          else
+            gradle :app:signingReport
+          fi
+
+      - name: Inspect Signed APK Fingerprints
+        run: |
+          echo "Inspecting signed APK certificate fingerprints..."
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            if [ -f "$apk" ]; then
+              echo "=== Certificate for $apk ==="
+              keytool -printcert -jarfile "$apk" || true
+            fi
+          done
+
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
