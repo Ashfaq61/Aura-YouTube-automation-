@@ -58,12 +58,16 @@ import com.example.data.model.AgentMessageRecord
 import com.example.data.model.AgentRole
 import com.example.data.model.AgentTaskRecord
 import com.example.data.model.AuditLogItem
+import com.example.data.model.AutomationSettingRecord
 import com.example.data.model.CommunityCommentItem
 import com.example.data.model.CompetitorProfile
 import com.example.data.model.DiscoveredToolItem
+import com.example.data.model.FeatureRequestRecord
 import com.example.data.model.ManagedChannel
+import com.example.data.model.ToolInstallationRecord
 import com.example.data.model.TrendOpportunity
 import com.example.data.model.UiState
+import com.example.data.model.UpdateHistoryRecord
 import com.example.data.model.UserCompanyProfile
 import com.example.data.model.VideoProductionJob
 import com.example.data.remote.AuraFirestoreRepository
@@ -210,6 +214,18 @@ class AuraViewModel(
 
     val auditLogsState: StateFlow<UiState<List<AuditLogItem>>> =
         firestore.observeAuditLogs().toUiStateFlow()
+
+    val automationSettingsState: StateFlow<UiState<List<AutomationSettingRecord>>> =
+        firestore.observeAutomationSettings().toUiStateFlow()
+
+    val featureRequestsState: StateFlow<UiState<List<FeatureRequestRecord>>> =
+        firestore.observeFeatureRequests().toUiStateFlow()
+
+    val toolInstallationsState: StateFlow<UiState<List<ToolInstallationRecord>>> =
+        firestore.observeToolInstallations().toUiStateFlow()
+
+    val updateHistoryState: StateFlow<UiState<List<UpdateHistoryRecord>>> =
+        firestore.observeUpdateHistory().toUiStateFlow()
 
     val providers: StateFlow<List<ProviderConfigEntity>> =
         localDb.providerConfigDao().observeAll()
@@ -756,6 +772,21 @@ class AuraViewModel(
                 preferredPublishHours = hours.ifEmpty { listOf(9, 15, 20) },
                 allowedCategories = cats.ifEmpty { listOf("Education") }
             )
+            if (res.isSuccess) {
+                firestore.saveAutomationSetting(
+                    AutomationSettingRecord(
+                        id = "global_guardrails",
+                        settingKey = "global_guardrails",
+                        scope = "GLOBAL",
+                        enabled = automationEnabled,
+                        publishingMode = publishingMode,
+                        dailyVideoLimit = dailyVideoLimit.coerceIn(1, 20),
+                        dailyBudgetUsd = dailyBudgetUsd.coerceIn(0.0, 5000.0),
+                        preferredHoursCsv = hours.ifEmpty { listOf(9, 15, 20) }.joinToString(","),
+                        notes = "Company=$companyName; Categories=${cats.joinToString(",")}"
+                    )
+                )
+            }
             _statusBanner.value = if (res.isSuccess) "Company guardrails saved." else "Failed: ${res.exceptionOrNull()?.message}"
         }
     }
@@ -1014,6 +1045,7 @@ class AuraViewModel(
             )
             if (reply.isSuccess) {
                 val replyText = reply.getOrNull().orEmpty()
+                firestore.postAgentMessage(AgentRole.CEO_AGENT.name, "OWNER", "aura_main", replyText, "CHAT")
                 runCatching {
                     localDb.agentConversationLogDao().insert(
                         AgentConversationLogEntity(
@@ -1028,6 +1060,7 @@ class AuraViewModel(
                 }
             } else {
                 val err = reply.exceptionOrNull()?.message ?: "Unable to generate response"
+                firestore.postAgentMessage(AgentRole.CEO_AGENT.name, "OWNER", "aura_main", "AURA response error: $err", "ERROR")
                 runCatching {
                     localDb.agentConversationLogDao().insert(
                         AgentConversationLogEntity(
@@ -1147,6 +1180,23 @@ class AuraViewModel(
             val prevState = JSONObject().put("enabled", tool.enabled).put("securityStatus", tool.securityStatus).toString()
             val newState = JSONObject().put("enabled", enabled).put("securityStatus", tool.securityStatus).toString()
             firestore.saveDiscoveredTool(tool.copy(enabled = enabled))
+            val safeToolId = tool.id.ifBlank {
+                "tool_${tool.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(40)}"
+            }
+            firestore.saveToolInstallation(
+                ToolInstallationRecord(
+                    id = safeToolId,
+                    toolId = safeToolId,
+                    toolName = tool.name,
+                    sourcePlatform = tool.sourcePlatform,
+                    version = "1.0.0",
+                    category = "Open Source Tool",
+                    installStatus = if (enabled) "ENABLED" else "ROLLED_BACK",
+                    license = tool.license,
+                    securityStatus = tool.securityStatus,
+                    notes = tool.compatibilityResult.ifBlank { tool.repoUrl }
+                )
+            )
             localDb.toolUpgradeHistoryDao().insert(
                 ToolUpgradeHistoryEntity(
                     upgradeId = "upg_${UUID.randomUUID().toString().take(8)}",
@@ -1206,6 +1256,20 @@ class AuraViewModel(
                     updatedAtMs = System.currentTimeMillis()
                 )
             )
+            val settingId = "channel_${channel.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(80)}"
+            firestore.saveAutomationSetting(
+                AutomationSettingRecord(
+                    id = settingId,
+                    settingKey = settingId,
+                    scope = "CHANNEL",
+                    enabled = enabled,
+                    publishingMode = if (autoPublish) "AUTONOMOUS" else "APPROVAL_REQUIRED",
+                    dailyVideoLimit = videosPerDay.coerceIn(1, 20),
+                    dailyBudgetUsd = maxBudgetUsd.coerceIn(0.0, 5000.0),
+                    preferredHoursCsv = publishHoursCsv.ifBlank { "9,15,20" }.take(80),
+                    notes = "Channel=${channel.channelTitle}; Topics=${allowedTopicsCsv.ifBlank { channel.niche }}"
+                )
+            )
             firestore.appendAuditLog("SCHEDULE", "OWNER", "Updated schedule for ${channel.channelTitle}", "Videos/day=$videosPerDay, Auto=$autoPublish", "SUCCESS")
             _statusBanner.value = "Independent schedule saved for ${channel.channelTitle}."
         }
@@ -1240,6 +1304,18 @@ class AuraViewModel(
             backendClient.saveBackendConfig(url, bearerToken)
             _backendHealth.value = backendClient.checkHealth()
             _backendJobs.value = backendClient.fetchJobs().getOrDefault(emptyList())
+            firestore.saveAutomationSetting(
+                AutomationSettingRecord(
+                    id = "backend_config",
+                    settingKey = "backend_config",
+                    scope = "BACKEND",
+                    enabled = backendClient.isConfigured(),
+                    publishingMode = "APPROVAL_REQUIRED",
+                    dailyVideoLimit = 2,
+                    dailyBudgetUsd = 10.0,
+                    notes = "Backend endpoint updated (reachable=${_backendHealth.value.reachable})"
+                )
+            )
             _statusBanner.value = _backendHealth.value.message
         }
     }
@@ -1317,18 +1393,37 @@ class AuraViewModel(
 
     fun runSystemDiagnostics() {
         launchTask("System Diagnostics") {
+            FirebaseDiagnostics.updateSyncCounts(buildCollectionCountsSnapshot())
             val snap = FirebaseDiagnostics.runFullDiagnostics(
                 context = app,
                 modelClient = modelClient,
                 vault = vault,
-                providerDao = localDb.providerConfigDao()
+                providerDao = localDb.providerConfigDao(),
+                firestoreRepo = firestore
             )
+            FirebaseDiagnostics.updateSyncCounts(buildCollectionCountsSnapshot())
             val fbLabel = if (snap.firebaseConnected) "Connected" else "Disconnected"
+            val crudLabel = snap.firestoreWriteStatus
             val gemLabel = if (snap.geminiConnected) "Connected" else "Disconnected"
             val olLabel = if (snap.ollamaConnected) "Connected" else "Disconnected"
-            _statusBanner.value = "Diagnostics: Firebase=$fbLabel • Gemini=$gemLabel • Ollama=$olLabel • Network=${snap.networkStatus}"
+            _statusBanner.value = "Diagnostics: Firebase=$fbLabel ($crudLabel) • Gemini=$gemLabel • Ollama=$olLabel • Network=${snap.networkStatus}"
         }
     }
+
+    private fun buildCollectionCountsSnapshot(): Map<String, Int> = linkedMapOf(
+        "users" to if ((companyProfileState.value as? UiState.Success)?.data != null) 1 else 0,
+        "channels" to (channelsState.value as? UiState.Success)?.data?.size.orZero(),
+        "agentTasks" to (agentTasksState.value as? UiState.Success)?.data?.size.orZero(),
+        "agentMessages" to (agentMessagesState.value as? UiState.Success)?.data?.size.orZero(),
+        "discoveredTools" to (discoveredToolsState.value as? UiState.Success)?.data?.size.orZero(),
+        "auditLogs" to (auditLogsState.value as? UiState.Success)?.data?.size.orZero(),
+        "automationSettings" to (automationSettingsState.value as? UiState.Success)?.data?.size.orZero(),
+        "featureRequests" to (featureRequestsState.value as? UiState.Success)?.data?.size.orZero(),
+        "toolInstallations" to (toolInstallationsState.value as? UiState.Success)?.data?.size.orZero(),
+        "updateHistory" to (updateHistoryState.value as? UiState.Success)?.data?.size.orZero()
+    )
+
+    private fun Int?.orZero(): Int = this ?: 0
 
     fun refreshGrowthAnalytics(channel: ManagedChannel?) {
         launchTask("Growth Analytics") {
@@ -1661,6 +1756,20 @@ class AuraViewModel(
             if (verified.isSuccess) {
                 val info = verified.getOrThrow()
                 _lastVerifiedApk.value = info
+                val updId = "ci_run_${run.runNumber}"
+                firestore.saveUpdateHistory(
+                    UpdateHistoryRecord(
+                        id = updId,
+                        updateId = updId,
+                        packageId = info.packageId,
+                        versionTag = "ci-#${run.runNumber}",
+                        versionCode = apkSelfUpdateManager.currentVersionCode().toInt(),
+                        apkSha256 = info.sha256,
+                        signatureMatched = true,
+                        status = "VERIFIED",
+                        notes = "GitHub CI APK verified (${info.sizeBytes / 1024} KB)"
+                    )
+                )
                 _statusBanner.value = "Verified APK (${info.sizeBytes / 1024} KB • ${info.packageId}) SHA256=${info.sha256.take(12)}..."
             } else {
                 _statusBanner.value = "APK verification failed: ${verified.exceptionOrNull()?.message}"
@@ -1674,6 +1783,20 @@ class AuraViewModel(
             if (verified.isSuccess) {
                 val info = verified.getOrThrow()
                 _lastVerifiedApk.value = info
+                val updId = "rel_${release.tagName.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")}"
+                firestore.saveUpdateHistory(
+                    UpdateHistoryRecord(
+                        id = updId,
+                        updateId = updId,
+                        packageId = info.packageId,
+                        versionTag = release.tagName,
+                        versionCode = apkSelfUpdateManager.currentVersionCode().toInt(),
+                        apkSha256 = info.sha256,
+                        signatureMatched = true,
+                        status = "VERIFIED",
+                        notes = "GitHub release ${release.tagName} verified (${info.sizeBytes / 1024} KB)"
+                    )
+                )
                 _statusBanner.value = "Verified Release ${release.tagName} (${info.packageId}) SHA256=${info.sha256.take(12)}..."
             } else {
                 _statusBanner.value = "Release APK failed verification: ${verified.exceptionOrNull()?.message}"
@@ -1956,6 +2079,20 @@ class AuraViewModel(
     fun saveGlobalSchedule(name: String, category: String, priority: String, cronExpression: String, enabled: Boolean) {
         launchTask("Save Schedule") {
             val s = enterpriseEngine.upsertSchedule(name, category, priority, cronExpression, enabled)
+            val settingId = "sched_${s.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").lowercase().take(60)}"
+            firestore.saveAutomationSetting(
+                AutomationSettingRecord(
+                    id = settingId,
+                    settingKey = settingId,
+                    scope = "GLOBAL",
+                    enabled = enabled,
+                    publishingMode = "APPROVAL_REQUIRED",
+                    dailyVideoLimit = 2,
+                    dailyBudgetUsd = 10.0,
+                    scheduleCron = cronExpression.take(80),
+                    notes = "Schedule=${s.name}; Category=${s.category}; Priority=${s.priority}"
+                )
+            )
             _statusBanner.value = "Saved deduplicated schedule '${s.name}' (${s.priority})."
         }
     }
@@ -1976,17 +2113,63 @@ class AuraViewModel(
         }
         launchTask("APK Self-Update") {
             val res = apkSelfUpdateManager.prepareAndLaunchInstallerPrompt(candidate.file, candidate.sha256)
-            _statusBanner.value = if (res.isSuccess) {
-                "APK verified, backup saved, & Android installer launched."
+            if (res.isSuccess) {
+                val rec = res.getOrThrow()
+                firestore.saveUpdateHistory(
+                    UpdateHistoryRecord(
+                        id = rec.updateId,
+                        updateId = rec.updateId,
+                        packageId = rec.packageId,
+                        versionTag = rec.versionTag,
+                        versionCode = rec.versionCode,
+                        apkSha256 = rec.apkSha256,
+                        signatureMatched = rec.signatureMatched,
+                        backupPath = rec.backupPath,
+                        status = rec.status,
+                        notes = rec.notes
+                    )
+                )
+                firestore.appendAuditLog("APK_UPDATE", "OWNER", "Verified & launched APK installer ${rec.versionTag}", rec.notes, "SUCCESS")
+                _statusBanner.value = "APK verified, backup saved, & Android installer launched."
             } else {
-                "Update rejected: ${res.exceptionOrNull()?.message}"
+                val err = res.exceptionOrNull()?.message ?: "APK update rejected"
+                val failId = "rej_${System.currentTimeMillis()}"
+                firestore.saveUpdateHistory(
+                    UpdateHistoryRecord(
+                        id = failId,
+                        updateId = failId,
+                        packageId = candidate.packageId,
+                        versionTag = "rejected",
+                        versionCode = apkSelfUpdateManager.currentVersionCode().toInt(),
+                        apkSha256 = candidate.sha256,
+                        signatureMatched = false,
+                        status = "REJECTED",
+                        notes = err
+                    )
+                )
+                _statusBanner.value = "Update rejected: $err"
             }
         }
     }
 
     fun flagApkRollback(record: ApkUpdateRecordEntity) {
         launchTask("Rollback Record") {
-            apkSelfUpdateManager.markRollbackRequired(record, "Owner flagged rollback")
+            val updated = apkSelfUpdateManager.markRollbackRequired(record, "Owner flagged rollback")
+            firestore.saveUpdateHistory(
+                UpdateHistoryRecord(
+                    id = updated.updateId,
+                    updateId = updated.updateId,
+                    packageId = updated.packageId,
+                    versionTag = updated.versionTag,
+                    versionCode = updated.versionCode,
+                    apkSha256 = updated.apkSha256,
+                    signatureMatched = updated.signatureMatched,
+                    backupPath = updated.backupPath,
+                    status = updated.status,
+                    notes = updated.notes
+                )
+            )
+            firestore.appendAuditLog("APK_UPDATE", "OWNER", "Flagged APK rollback ${updated.versionTag}", updated.notes, "WARNING")
             _statusBanner.value = "Marked ${record.versionTag} for rollback to backup."
         }
     }
@@ -2042,10 +2225,69 @@ class AuraViewModel(
             val item = localDb.featureAcceptanceDao().getByKey(featureKey)
             val testStatus = item?.testStatus ?: "PENDING"
             val res = enterpriseEngine.setFeatureAcceptanceStatus(featureKey, "ACTIVE", testStatus)
-            _statusBanner.value = if (res.isSuccess) {
-                "${res.getOrThrow().featureName} marked ACTIVE."
+            if (res.isSuccess) {
+                val feat = res.getOrThrow()
+                firestore.saveFeatureRequest(
+                    FeatureRequestRecord(
+                        id = "gate_${feat.featureKey}",
+                        featureKey = feat.featureKey,
+                        title = feat.featureName,
+                        description = "Module ${feat.moduleRange} production gate",
+                        category = "PRODUCTION_GATE",
+                        priority = "HIGH",
+                        status = "COMPLETED",
+                        testStatus = feat.testStatus,
+                        notes = feat.knownLimitations
+                    )
+                )
+                _statusBanner.value = "${feat.featureName} marked ACTIVE."
             } else {
-                res.exceptionOrNull()?.message ?: "Gate blocked activation"
+                _statusBanner.value = res.exceptionOrNull()?.message ?: "Gate blocked activation"
+            }
+        }
+    }
+
+    fun submitFeatureRequest(
+        title: String,
+        description: String,
+        category: String = "AUTOMATION",
+        priority: String = "MEDIUM"
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) {
+            _statusBanner.value = "Enter a feature request title first."
+            return
+        }
+        launchTask("Submit Feature Request") {
+            val slug = "req_${cleanTitle.replace(Regex("[^a-zA-Z0-9]+"), "_").lowercase().trim('_').take(40)}_${System.currentTimeMillis() % 10000}"
+            val req = FeatureRequestRecord(
+                id = slug,
+                featureKey = slug,
+                title = cleanTitle.take(200),
+                description = description.trim().take(4000),
+                category = category.trim().ifBlank { "AUTOMATION" }.take(80),
+                priority = if (priority in setOf("HIGH", "MEDIUM", "LOW")) priority else "MEDIUM",
+                status = "REQUESTED",
+                testStatus = "PENDING"
+            )
+            val res = firestore.saveFeatureRequest(req)
+            if (res.isSuccess) {
+                firestore.appendAuditLog("FEATURE_REQUEST", "OWNER", "Submitted feature request: $cleanTitle", "Category=$category Priority=$priority", "SUCCESS")
+                _statusBanner.value = "Feature request '$cleanTitle' saved."
+            } else {
+                _statusBanner.value = "Save failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun updateFeatureRequestStatus(request: FeatureRequestRecord, nextStatus: String) {
+        if (nextStatus !in setOf("REQUESTED", "PLANNED", "IN_PROGRESS", "COMPLETED", "REJECTED")) return
+        launchTask("Update Feature Request") {
+            val res = firestore.saveFeatureRequest(request.copy(status = nextStatus))
+            _statusBanner.value = if (res.isSuccess) {
+                "Updated '${request.title}' -> $nextStatus."
+            } else {
+                "Update failed: ${res.exceptionOrNull()?.message}"
             }
         }
     }
@@ -2354,6 +2596,26 @@ class AuraViewModel(
             WorkManager.getInstance(app).cancelUniqueWork("aura_drive_folder_monitor")
             _statusBanner.value = "Automatic Drive monitoring disabled"
         }
+        viewModelScope.launch {
+            runCatching {
+                firestore.saveAutomationSetting(
+                    AutomationSettingRecord(
+                        id = "drive_monitor",
+                        settingKey = "drive_monitor",
+                        scope = "DRIVE",
+                        enabled = enabled && !folderId.isNullOrBlank(),
+                        publishingMode = "APPROVAL_REQUIRED",
+                        dailyVideoLimit = 2,
+                        dailyBudgetUsd = 10.0,
+                        monitoredFolderId = folderId.orEmpty().take(200),
+                        monitoredFolderName = (folderName ?: "My Drive").take(200),
+                        excludePatterns = exclusionRules.take(500),
+                        scheduleCron = "0 * * * *",
+                        notes = "Google Drive folder monitoring updated"
+                    )
+                )
+            }
+        }
     }
 
     fun runManualFolderSync() {
@@ -2426,6 +2688,18 @@ class AuraViewModel(
                     now = System.currentTimeMillis()
                 )
             }
+            firestore.saveAutomationSetting(
+                AutomationSettingRecord(
+                    id = "mpt_config",
+                    settingKey = "mpt_config",
+                    scope = "MPT",
+                    enabled = cleanUrl.isNotBlank(),
+                    publishingMode = "APPROVAL_REQUIRED",
+                    dailyVideoLimit = 2,
+                    dailyBudgetUsd = 10.0,
+                    notes = "MoneyPrinterTurbo server endpoint configured (configured=${cleanUrl.isNotBlank()})"
+                )
+            )
             refreshMptHealthInternal()
         }
     }

@@ -70,9 +70,16 @@ fun LiveInfrastructureDiagnosticsPanel(
             title = "1. Firebase & Cloud Firestore",
             status = diag.firebaseProbeStatus,
             positive = diag.firebaseConnected,
-            detail = diag.firebaseProbeDetail,
+            detail = "${diag.firebaseProbeDetail}\nCRUD Probe [${diag.firestoreWriteStatus}]: ${diag.firestoreWriteDetail}",
             lastSuccessMs = diag.firebaseLastSuccessMs,
-            extra = "FirebaseApp: ${if (diag.firebaseAppInitialized) "Initialized" else "Not Initialized"} • DB: ${diag.firestoreDatabaseId.ifBlank { "(default)" }}"
+            extra = buildString {
+                append("FirebaseApp: ${if (diag.firebaseAppInitialized) "Initialized" else "Not Initialized"}")
+                append(" • DB: ${diag.firestoreDatabaseId.ifBlank { "(default)" }} (${diag.firestoreRegion})")
+                if (diag.syncedCollectionCounts.isNotEmpty()) {
+                    val summary = diag.syncedCollectionCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                    append("\nSynced Collections: $summary")
+                }
+            }
         )
 
         DiagnosticServiceRowCard(

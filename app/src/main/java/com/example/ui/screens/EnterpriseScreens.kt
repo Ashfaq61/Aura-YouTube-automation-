@@ -52,6 +52,10 @@ fun EnterpriseControlScreen(viewModel: AuraViewModel) {
     val a2aMessages by viewModel.a2aMessages.collectAsStateWithLifecycle()
     val schedules by viewModel.globalSchedules.collectAsStateWithLifecycle()
     val apkUpdates by viewModel.apkUpdates.collectAsStateWithLifecycle()
+    val cloudUpdateHistoryState by viewModel.updateHistoryState.collectAsStateWithLifecycle()
+    val cloudUpdateHistory = (cloudUpdateHistoryState as? UiState.Success)?.data.orEmpty()
+    val featureRequestsState by viewModel.featureRequestsState.collectAsStateWithLifecycle()
+    val featureRequests = (featureRequestsState as? UiState.Success)?.data.orEmpty()
     val businessOps by viewModel.businessOps.collectAsStateWithLifecycle()
     val devices by viewModel.syncedDevices.collectAsStateWithLifecycle()
     val acceptanceList by viewModel.featureAcceptance.collectAsStateWithLifecycle()
@@ -448,6 +452,81 @@ fun EnterpriseControlScreen(viewModel: AuraViewModel) {
                             if (rec.status != "ROLLED_BACK") {
                                 OutlinedButton(onClick = { viewModel.flagApkRollback(rec) }) {
                                     Text("Flag Rollback")
+                                }
+                            }
+                        }
+                    }
+
+                    if (cloudUpdateHistory.isNotEmpty()) {
+                        item {
+                            StudioCard {
+                                Text("Synced Cloud Update History (${cloudUpdateHistory.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                cloudUpdateHistory.take(5).forEach { rec ->
+                                    Text(
+                                        "• ${rec.versionTag} (${rec.status}) — SHA256=${rec.apkSha256.take(12).ifBlank { "n/a" }}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        var reqTitle by remember { mutableStateOf("") }
+                        var reqDesc by remember { mutableStateOf("") }
+                        var reqPriority by remember { mutableStateOf("MEDIUM") }
+                        StudioCard {
+                            Text("Feature Requests & Synced Roadmap (${featureRequests.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(
+                                value = reqTitle,
+                                onValueChange = { reqTitle = it },
+                                label = { Text("Feature Title") },
+                                modifier = Modifier.fillMaxWidth().testTag("feature_request_title_input")
+                            )
+                            OutlinedTextField(
+                                value = reqDesc,
+                                onValueChange = { reqDesc = it },
+                                label = { Text("Details & Expected Outcome") },
+                                modifier = Modifier.fillMaxWidth().testTag("feature_request_desc_input")
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("HIGH", "MEDIUM", "LOW").forEach { prio ->
+                                    FilterChip(
+                                        selected = reqPriority == prio,
+                                        onClick = { reqPriority = prio },
+                                        label = { Text(prio) }
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    viewModel.submitFeatureRequest(reqTitle, reqDesc, "AUTOMATION", reqPriority)
+                                    reqTitle = ""
+                                    reqDesc = ""
+                                },
+                                enabled = reqTitle.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth().testTag("submit_feature_request_btn")
+                            ) {
+                                Text("Submit Feature Request")
+                            }
+                        }
+                    }
+
+                    items(featureRequests.take(8), key = { it.id.ifBlank { it.featureKey } }) { req ->
+                        StudioCard {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(req.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                StatusPill("${req.priority} • ${req.status}")
+                            }
+                            if (req.description.isNotBlank()) {
+                                Text(req.description, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (req.status == "REQUESTED") {
+                                OutlinedButton(
+                                    onClick = { viewModel.updateFeatureRequestStatus(req, "PLANNED") },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Move to PLANNED")
                                 }
                             }
                         }

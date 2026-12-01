@@ -6,11 +6,15 @@ import com.example.core.LocalStudioStore
 import com.example.data.model.AgentMessageRecord
 import com.example.data.model.AgentTaskRecord
 import com.example.data.model.AuditLogItem
+import com.example.data.model.AutomationSettingRecord
 import com.example.data.model.CommunityCommentItem
 import com.example.data.model.CompetitorProfile
 import com.example.data.model.DiscoveredToolItem
+import com.example.data.model.FeatureRequestRecord
 import com.example.data.model.ManagedChannel
+import com.example.data.model.ToolInstallationRecord
 import com.example.data.model.TrendOpportunity
+import com.example.data.model.UpdateHistoryRecord
 import com.example.data.model.UserCompanyProfile
 import com.example.data.model.VideoProductionJob
 import com.google.firebase.Firebase
@@ -22,7 +26,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -163,6 +169,22 @@ class AuraFirestoreRepository(
         if (useLocalGuestStore()) localStudioStore!!.observeAuditLogs()
         else observeUserSubcollection("audit_logs", AuditLogItem::class.java, limitCount = 150)
 
+    fun observeAutomationSettings(): Flow<List<AutomationSettingRecord>> =
+        if (useLocalGuestStore()) localStudioStore!!.observeAutomationSettings()
+        else observeUserSubcollection("automation_settings", AutomationSettingRecord::class.java, limitCount = 80)
+
+    fun observeFeatureRequests(): Flow<List<FeatureRequestRecord>> =
+        if (useLocalGuestStore()) localStudioStore!!.observeFeatureRequests()
+        else observeUserSubcollection("feature_requests", FeatureRequestRecord::class.java, limitCount = 100)
+
+    fun observeToolInstallations(): Flow<List<ToolInstallationRecord>> =
+        if (useLocalGuestStore()) localStudioStore!!.observeToolInstallations()
+        else observeUserSubcollection("tool_installations", ToolInstallationRecord::class.java, limitCount = 120)
+
+    fun observeUpdateHistory(): Flow<List<UpdateHistoryRecord>> =
+        if (useLocalGuestStore()) localStudioStore!!.observeUpdateHistory()
+        else observeUserSubcollection("update_history", UpdateHistoryRecord::class.java, limitCount = 80)
+
     suspend fun ensureCompanyProfileInitialized(): Result<Unit> {
         if (useLocalGuestStore()) return Result.success(Unit)
         if (db == null) return Result.failure(IllegalStateException("Cloud Firestore is not configured"))
@@ -228,6 +250,9 @@ class AuraFirestoreRepository(
         return try {
             val uid = requireUserId()
             path = "users/$uid"
+            if (!userDoc(uid).get().await().exists()) {
+                ensureCompanyProfileInitialized().getOrThrow()
+            }
             val updates = mutableMapOf<String, Any>(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -671,6 +696,240 @@ class AuraFirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAutomationSetting(setting: AutomationSettingRecord): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveAutomationSetting(setting))
+        }
+        var path = "users/unknown/automation_settings"
+        return try {
+            val uid = requireUserId()
+            val sanitizedId = setting.id.ifBlank { setting.settingKey }
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                .take(120)
+            val col = userDoc(uid).collection("automation_settings")
+            val ref = if (sanitizedId.isBlank()) col.document() else col.document(sanitizedId)
+            path = ref.path
+            val safeKey = setting.settingKey.trim().take(100).ifBlank { ref.id }
+            val safeScope = if (setting.scope in setOf("GLOBAL", "CHANNEL", "DRIVE", "BACKEND", "MPT", "DIAGNOSTICS")) {
+                setting.scope
+            } else "GLOBAL"
+            val safeMode = if (setting.publishingMode in setOf("AUTONOMOUS", "APPROVAL_REQUIRED", "DRAFT_ONLY")) {
+                setting.publishingMode
+            } else "APPROVAL_REQUIRED"
+            val common = mapOf(
+                "settingKey" to safeKey,
+                "scope" to safeScope,
+                "enabled" to setting.enabled,
+                "publishingMode" to safeMode,
+                "dailyVideoLimit" to setting.dailyVideoLimit.coerceIn(1, 20),
+                "dailyBudgetUsd" to setting.dailyBudgetUsd.coerceIn(0.0, 5000.0),
+                "monitoredFolderId" to setting.monitoredFolderId.take(200),
+                "monitoredFolderName" to setting.monitoredFolderName.take(200),
+                "excludePatterns" to setting.excludePatterns.take(500),
+                "scheduleCron" to setting.scheduleCron.take(80),
+                "preferredHoursCsv" to setting.preferredHoursCsv.take(80),
+                "notes" to setting.notes.take(2000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val isCreate = sanitizedId.isBlank() || !ref.get().await().exists()
+            if (isCreate) {
+                ref.set(common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())).await()
+            } else {
+                ref.update(common).await()
+            }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveFeatureRequest(request: FeatureRequestRecord): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveFeatureRequest(request))
+        }
+        var path = "users/unknown/feature_requests"
+        return try {
+            val uid = requireUserId()
+            val sanitizedId = request.id.ifBlank { request.featureKey }
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                .take(120)
+            val col = userDoc(uid).collection("feature_requests")
+            val ref = if (sanitizedId.isBlank()) col.document() else col.document(sanitizedId)
+            path = ref.path
+            val safePriority = if (request.priority in setOf("HIGH", "MEDIUM", "LOW")) request.priority else "MEDIUM"
+            val safeStatus = if (request.status in setOf("REQUESTED", "PLANNED", "IN_PROGRESS", "COMPLETED", "REJECTED")) {
+                request.status
+            } else "REQUESTED"
+            val safeTestStatus = if (request.testStatus in setOf("PENDING", "PASSED", "FAILED")) {
+                request.testStatus
+            } else "PENDING"
+            val common = mapOf(
+                "featureKey" to request.featureKey.trim().take(100).ifBlank { ref.id },
+                "title" to request.title.trim().take(200).ifBlank { "Feature Request" },
+                "description" to request.description.take(4000),
+                "category" to request.category.trim().take(80).ifBlank { "AUTOMATION" },
+                "priority" to safePriority,
+                "status" to safeStatus,
+                "testStatus" to safeTestStatus,
+                "notes" to request.notes.take(2000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val isCreate = sanitizedId.isBlank() || !ref.get().await().exists()
+            if (isCreate) {
+                ref.set(common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())).await()
+            } else {
+                ref.update(common).await()
+            }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveToolInstallation(record: ToolInstallationRecord): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveToolInstallation(record))
+        }
+        var path = "users/unknown/tool_installations"
+        return try {
+            val uid = requireUserId()
+            val sanitizedId = record.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
+            val col = userDoc(uid).collection("tool_installations")
+            val ref = if (sanitizedId.isBlank()) col.document() else col.document(sanitizedId)
+            path = ref.path
+            val safePlatform = if (record.sourcePlatform in setOf("GITHUB", "HUGGING_FACE", "MCP", "LOCAL_CREATED", "BUILT_IN")) {
+                record.sourcePlatform
+            } else "LOCAL_CREATED"
+            val safeStatus = if (record.installStatus in setOf("INSTALLED", "ENABLED", "DISABLED", "UPGRADED", "ROLLED_BACK", "UNINSTALLED")) {
+                record.installStatus
+            } else "INSTALLED"
+            val safeSec = if (record.securityStatus in setOf("VERIFIED", "INSPECTED_SAFE", "NEEDS_REVIEW", "BLOCKED")) {
+                record.securityStatus
+            } else "VERIFIED"
+            val common = mapOf(
+                "toolId" to record.toolId.trim().take(128).ifBlank { ref.id },
+                "toolName" to record.toolName.trim().take(140).ifBlank { "Tool" },
+                "sourcePlatform" to safePlatform,
+                "version" to record.version.trim().take(60).ifBlank { "1.0.0" },
+                "category" to record.category.trim().take(80).ifBlank { "Productivity" },
+                "installStatus" to safeStatus,
+                "license" to record.license.take(80),
+                "securityStatus" to safeSec,
+                "rollbackVersion" to record.rollbackVersion.take(60),
+                "notes" to record.notes.take(2000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val isCreate = sanitizedId.isBlank() || !ref.get().await().exists()
+            if (isCreate) {
+                ref.set(common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())).await()
+            } else {
+                ref.update(common).await()
+            }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveUpdateHistory(record: UpdateHistoryRecord): Result<String> {
+        if (useLocalGuestStore()) {
+            return Result.success(localStudioStore!!.saveUpdateHistory(record))
+        }
+        var path = "users/unknown/update_history"
+        return try {
+            val uid = requireUserId()
+            val sanitizedId = record.id.ifBlank { record.updateId }
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                .take(120)
+            val col = userDoc(uid).collection("update_history")
+            val ref = if (sanitizedId.isBlank()) col.document() else col.document(sanitizedId)
+            path = ref.path
+            val safeStatus = if (record.status in setOf("CHECKED", "VERIFIED", "PROMPTED_INSTALL", "REJECTED", "ROLLED_BACK", "INSTALLED")) {
+                record.status
+            } else "CHECKED"
+            val common = mapOf(
+                "updateId" to record.updateId.trim().take(128).ifBlank { ref.id },
+                "packageId" to record.packageId.trim().take(140).ifBlank { "com.aistudio.auraai.ytkmpq" },
+                "versionTag" to record.versionTag.trim().take(80).ifBlank { "1.0" },
+                "versionCode" to record.versionCode.coerceAtLeast(0),
+                "apkSha256" to record.apkSha256.take(128),
+                "signatureMatched" to record.signatureMatched,
+                "backupPath" to record.backupPath.take(500),
+                "status" to safeStatus,
+                "notes" to record.notes.take(2000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val isCreate = sanitizedId.isBlank() || !ref.get().await().exists()
+            if (isCreate) {
+                ref.set(common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())).await()
+            } else {
+                ref.update(common).await()
+            }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Genuine authenticated CRUD verification against Firebase Cloud Firestore:
+     * creates, server-reads, updates, and cleans up `users/{uid}/automation_settings/diagnostics_probe`.
+     * Never writes without an authenticated user and leaves zero lingering probe documents.
+     */
+    suspend fun verifyAuthenticatedRoundTripProbe(): Result<String> {
+        if (db == null) return Result.failure(IllegalStateException("Cloud Firestore is not configured in this build."))
+        val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Sign in with Google required for authenticated Firestore read/write verification."))
+        val ref = userDoc(uid).collection("automation_settings").document("diagnostics_probe")
+        val path = ref.path
+        return try {
+            val createPayload = mapOf(
+                "userId" to uid,
+                "settingKey" to "diagnostics_probe",
+                "scope" to "DIAGNOSTICS",
+                "enabled" to true,
+                "publishingMode" to "APPROVAL_REQUIRED",
+                "dailyVideoLimit" to 1,
+                "dailyBudgetUsd" to 0.0,
+                "notes" to "Authenticated Firestore CRUD health probe",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            withTimeout(6_000L) { ref.set(createPayload).await() }
+            val fetched = withTimeout(6_000L) { ref.get(Source.SERVER).await() }
+            if (!fetched.exists()) {
+                return Result.failure(IllegalStateException("Firestore probe write did not verify on server at $path."))
+            }
+            withTimeout(6_000L) {
+                ref.update(
+                    mapOf(
+                        "notes" to "Verified update",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            withTimeout(6_000L) { ref.delete().await() }
+            Result.success("Verified authenticated Firestore create, server-read, update, and delete on ${db.app.options.projectId}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

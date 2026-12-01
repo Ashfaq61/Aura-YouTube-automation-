@@ -204,6 +204,61 @@ service cloud.firestore {
              (!('costUsd' in data) || data.costUsd is number);
     }
 
+    function isValidAutomationSettingRecord(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.settingKey, 1, 100) &&
+             data.scope in ['GLOBAL', 'CHANNEL', 'DRIVE', 'BACKEND', 'MPT', 'DIAGNOSTICS'] &&
+             data.enabled is bool &&
+             data.publishingMode in ['AUTONOMOUS', 'APPROVAL_REQUIRED', 'DRAFT_ONLY'] &&
+             data.dailyVideoLimit is int && data.dailyVideoLimit >= 1 && data.dailyVideoLimit <= 20 &&
+             data.dailyBudgetUsd is number && data.dailyBudgetUsd >= 0.0 && data.dailyBudgetUsd <= 5000.0 &&
+             isOptionalString(data, 'monitoredFolderId', 200) &&
+             isOptionalString(data, 'monitoredFolderName', 200) &&
+             isOptionalString(data, 'excludePatterns', 500) &&
+             isOptionalString(data, 'scheduleCron', 80) &&
+             isOptionalString(data, 'preferredHoursCsv', 80) &&
+             isOptionalString(data, 'notes', 2000);
+    }
+
+    function isValidFeatureRequestRecord(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.featureKey, 1, 100) &&
+             isBoundedString(data.title, 1, 200) &&
+             isOptionalString(data, 'description', 4000) &&
+             isBoundedString(data.category, 1, 80) &&
+             data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.status in ['REQUESTED', 'PLANNED', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'] &&
+             data.testStatus in ['PENDING', 'PASSED', 'FAILED'] &&
+             isOptionalString(data, 'notes', 2000);
+    }
+
+    function isValidToolInstallationRecord(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.toolId, 1, 128) &&
+             isBoundedString(data.toolName, 1, 140) &&
+             data.sourcePlatform in ['GITHUB', 'HUGGING_FACE', 'MCP', 'LOCAL_CREATED', 'BUILT_IN'] &&
+             isBoundedString(data.version, 1, 60) &&
+             isBoundedString(data.category, 1, 80) &&
+             data.installStatus in ['INSTALLED', 'ENABLED', 'DISABLED', 'UPGRADED', 'ROLLED_BACK', 'UNINSTALLED'] &&
+             isOptionalString(data, 'license', 80) &&
+             data.securityStatus in ['VERIFIED', 'INSPECTED_SAFE', 'NEEDS_REVIEW', 'BLOCKED'] &&
+             isOptionalString(data, 'rollbackVersion', 60) &&
+             isOptionalString(data, 'notes', 2000);
+    }
+
+    function isValidUpdateHistoryRecord(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.updateId, 1, 128) &&
+             isBoundedString(data.packageId, 1, 140) &&
+             isBoundedString(data.versionTag, 1, 80) &&
+             data.versionCode is int && data.versionCode >= 0 &&
+             isOptionalString(data, 'apkSha256', 128) &&
+             data.signatureMatched is bool &&
+             isOptionalString(data, 'backupPath', 500) &&
+             data.status in ['CHECKED', 'VERIFIED', 'PROMPTED_INSTALL', 'REJECTED', 'ROLLED_BACK', 'INSTALLED'] &&
+             isOptionalString(data, 'notes', 2000);
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if isOwner(userId);
@@ -353,6 +408,70 @@ service cloud.firestore {
                          isValidTimestampsOnCreate(incoming());
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      match /automation_settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(settingId) &&
+                         incoming().keys().hasAll(['userId', 'settingKey', 'scope', 'enabled', 'publishingMode', 'dailyVideoLimit', 'dailyBudgetUsd', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'settingKey', 'scope', 'enabled', 'publishingMode', 'dailyVideoLimit', 'dailyBudgetUsd', 'monitoredFolderId', 'monitoredFolderName', 'excludePatterns', 'scheduleCron', 'preferredHoursCsv', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidAutomationSettingRecord(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(settingId) &&
+                         incoming().userId == existing().userId &&
+                         isValidAutomationSettingRecord(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['settingKey', 'scope', 'enabled', 'publishingMode', 'dailyVideoLimit', 'dailyBudgetUsd', 'monitoredFolderId', 'monitoredFolderName', 'excludePatterns', 'scheduleCron', 'preferredHoursCsv', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+
+      match /feature_requests/{requestId} {
+        allow get: if isOwner(userId) && isValidId(requestId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(requestId) &&
+                         incoming().keys().hasAll(['userId', 'featureKey', 'title', 'category', 'priority', 'status', 'testStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'featureKey', 'title', 'description', 'category', 'priority', 'status', 'testStatus', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidFeatureRequestRecord(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(requestId) &&
+                         incoming().userId == existing().userId &&
+                         isValidFeatureRequestRecord(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['featureKey', 'title', 'description', 'category', 'priority', 'status', 'testStatus', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(requestId);
+      }
+
+      match /tool_installations/{installId} {
+        allow get: if isOwner(userId) && isValidId(installId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(installId) &&
+                         incoming().keys().hasAll(['userId', 'toolId', 'toolName', 'sourcePlatform', 'version', 'category', 'installStatus', 'securityStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'toolId', 'toolName', 'sourcePlatform', 'version', 'category', 'installStatus', 'license', 'securityStatus', 'rollbackVersion', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidToolInstallationRecord(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(installId) &&
+                         incoming().userId == existing().userId &&
+                         isValidToolInstallationRecord(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['toolId', 'toolName', 'sourcePlatform', 'version', 'category', 'installStatus', 'license', 'securityStatus', 'rollbackVersion', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(installId);
+      }
+
+      match /update_history/{updateId} {
+        allow get: if isOwner(userId) && isValidId(updateId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(updateId) &&
+                         incoming().keys().hasAll(['userId', 'updateId', 'packageId', 'versionTag', 'versionCode', 'signatureMatched', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'updateId', 'packageId', 'versionTag', 'versionCode', 'apkSha256', 'signatureMatched', 'backupPath', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidUpdateHistoryRecord(incoming(), userId) &&
+                         isValidTimestampsOnCreate(incoming());
+        allow update: if isOwner(userId) && isValidId(updateId) &&
+                         incoming().userId == existing().userId &&
+                         isValidUpdateHistoryRecord(incoming(), userId) &&
+                         isValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['updateId', 'packageId', 'versionTag', 'versionCode', 'apkSha256', 'signatureMatched', 'backupPath', 'status', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(updateId);
       }
     }
   }

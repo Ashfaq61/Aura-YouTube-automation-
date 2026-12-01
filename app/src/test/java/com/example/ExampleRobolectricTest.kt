@@ -843,6 +843,81 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `automation settings, feature requests, tool installations, and update history persist cleanly and enforce auth`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localStore = com.example.core.LocalStudioStore(context)
+        val guestRepo = AuraFirestoreRepository(db = null, auth = null, localStudioStore = localStore)
+
+        guestRepo.saveAutomationSetting(
+            com.example.data.model.AutomationSettingRecord(
+                id = "drive_monitor",
+                settingKey = "drive_monitor",
+                scope = "DRIVE",
+                enabled = true,
+                publishingMode = "APPROVAL_REQUIRED",
+                dailyVideoLimit = 4,
+                dailyBudgetUsd = 20.0,
+                monitoredFolderId = "folder_123",
+                monitoredFolderName = "Reels Inbox"
+            )
+        ).getOrThrow()
+        guestRepo.saveFeatureRequest(
+            com.example.data.model.FeatureRequestRecord(
+                id = "req_urdu_subs",
+                featureKey = "req_urdu_subs",
+                title = "Urdu Subtitle Burner",
+                description = "Auto align Nastaliq captions",
+                category = "MEDIA",
+                priority = "HIGH",
+                status = "REQUESTED",
+                testStatus = "PENDING"
+            )
+        ).getOrThrow()
+        guestRepo.saveToolInstallation(
+            com.example.data.model.ToolInstallationRecord(
+                id = "skill_trend_rss",
+                toolId = "skill_trend_rss",
+                toolName = "Trend RSS Scout",
+                sourcePlatform = "BUILT_IN",
+                version = "1.0.1",
+                category = "Research",
+                installStatus = "UPGRADED",
+                securityStatus = "VERIFIED",
+                rollbackVersion = "1.0.0"
+            )
+        ).getOrThrow()
+        guestRepo.saveUpdateHistory(
+            com.example.data.model.UpdateHistoryRecord(
+                id = "upd_ci_10",
+                updateId = "upd_ci_10",
+                packageId = "com.aistudio.auraai.ytkmpq",
+                versionTag = "1.0.2",
+                versionCode = 3,
+                apkSha256 = "deadbeef1234",
+                signatureMatched = true,
+                status = "VERIFIED"
+            )
+        ).getOrThrow()
+
+        val settings = guestRepo.observeAutomationSettings().first()
+        val requests = guestRepo.observeFeatureRequests().first()
+        val installs = guestRepo.observeToolInstallations().first()
+        val updates = guestRepo.observeUpdateHistory().first()
+
+        assertTrue(settings.any { it.settingKey == "drive_monitor" && it.monitoredFolderId == "folder_123" })
+        assertTrue(requests.any { it.featureKey == "req_urdu_subs" && it.priority == "HIGH" })
+        assertTrue(installs.any { it.toolId == "skill_trend_rss" && it.installStatus == "UPGRADED" })
+        assertTrue(updates.any { it.updateId == "upd_ci_10" && it.signatureMatched })
+
+        val strictRepo = AuraFirestoreRepository(db = null, auth = null, localStudioStore = null)
+        assertTrue(strictRepo.saveAutomationSetting(com.example.data.model.AutomationSettingRecord(settingKey = "x")).isFailure)
+        assertTrue(strictRepo.saveFeatureRequest(com.example.data.model.FeatureRequestRecord(featureKey = "x", title = "T")).isFailure)
+        assertTrue(strictRepo.saveToolInstallation(com.example.data.model.ToolInstallationRecord(toolId = "x", toolName = "N")).isFailure)
+        assertTrue(strictRepo.saveUpdateHistory(com.example.data.model.UpdateHistoryRecord(updateId = "x", packageId = "p", versionTag = "1.0")).isFailure)
+        assertTrue(strictRepo.verifyAuthenticatedRoundTripProbe().isFailure)
+    }
 }
 
 

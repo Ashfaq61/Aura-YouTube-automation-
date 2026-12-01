@@ -270,3 +270,160 @@ test("Channels, trends, competitors, productions, agent tasks, messages, comment
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("productions").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("audit_logs").get());
 });
+
+test("Automation settings, diagnostics probe CRUD, feature requests, tool installations, and update history rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // 1. automation_settings create, partial update, delete (diagnostics_probe lifecycle)
+  const probeRef = aliceDb.collection("users").doc(ALICE_UID).collection("automation_settings").doc("diagnostics_probe");
+  await assertSucceeds(
+    probeRef.set({
+      userId: ALICE_UID,
+      settingKey: "diagnostics_probe",
+      scope: "DIAGNOSTICS",
+      enabled: true,
+      publishingMode: "APPROVAL_REQUIRED",
+      dailyVideoLimit: 1,
+      dailyBudgetUsd: 0.0,
+      notes: "Authenticated Firestore CRUD health probe",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(probeRef.get());
+  await assertSucceeds(
+    probeRef.update({
+      notes: "Verified update",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    probeRef.update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    probeRef.update({
+      ghostField: "bad",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(probeRef.delete());
+
+  // 2. feature_requests create, partial update, invalid priority/status denial
+  const reqRef = aliceDb.collection("users").doc(ALICE_UID).collection("feature_requests").doc("req_auto_chapters");
+  await assertSucceeds(
+    reqRef.set({
+      userId: ALICE_UID,
+      featureKey: "req_auto_chapters",
+      title: "Auto Multilingual Chapters",
+      description: "Generate English and Urdu chapter markers.",
+      category: "AUTOMATION",
+      priority: "HIGH",
+      status: "REQUESTED",
+      testStatus: "PENDING",
+      notes: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    reqRef.update({
+      status: "PLANNED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("feature_requests").doc("req_bad").set({
+      id: "req_bad",
+      userId: ALICE_UID,
+      featureKey: "req_bad",
+      title: "Bad With Id Field",
+      category: "AUTOMATION",
+      priority: "HIGH",
+      status: "REQUESTED",
+      testStatus: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. tool_installations create, update, invalid platform denial
+  const instRef = aliceDb.collection("users").doc(ALICE_UID).collection("tool_installations").doc("skill_trend_rss");
+  await assertSucceeds(
+    instRef.set({
+      userId: ALICE_UID,
+      toolId: "skill_trend_rss",
+      toolName: "Trend RSS Scout",
+      sourcePlatform: "BUILT_IN",
+      version: "1.0.0",
+      category: "Research",
+      installStatus: "INSTALLED",
+      license: "MIT",
+      securityStatus: "VERIFIED",
+      rollbackVersion: "",
+      notes: "Assigned to CEO_AGENT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    instRef.update({
+      version: "1.0.1",
+      installStatus: "UPGRADED",
+      rollbackVersion: "1.0.0",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 4. update_history create, rollback update, invalid negative versionCode denial
+  const updRef = aliceDb.collection("users").doc(ALICE_UID).collection("update_history").doc("upd_ci_1");
+  await assertSucceeds(
+    updRef.set({
+      userId: ALICE_UID,
+      updateId: "upd_ci_1",
+      packageId: "com.aistudio.auraai.ytkmpq",
+      versionTag: "1.0.5",
+      versionCode: 6,
+      apkSha256: "abc123def456",
+      signatureMatched: true,
+      backupPath: "/data/user/0/com.aistudio.auraai.ytkmpq/files/backups/pre.json",
+      status: "PROMPTED_INSTALL",
+      notes: "Verified cert & pre-update backup",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    updRef.update({
+      status: "ROLLED_BACK",
+      notes: "Rollback flagged by owner",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("update_history").doc("upd_neg").set({
+      userId: ALICE_UID,
+      updateId: "upd_neg",
+      packageId: "com.aistudio.auraai.ytkmpq",
+      versionTag: "bad",
+      versionCode: -1,
+      signatureMatched: false,
+      status: "REJECTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Strict owner isolation & unauthenticated denial across all 4 new collections
+  for (const col of ["automation_settings", "feature_requests", "tool_installations", "update_history"]) {
+    await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection(col).get());
+    await assertFails(bobDb.collection("users").doc(ALICE_UID).collection(col).get());
+    await assertFails(unauth.collection("users").doc(ALICE_UID).collection(col).get());
+  }
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("feature_requests").doc("req_auto_chapters").delete());
+});

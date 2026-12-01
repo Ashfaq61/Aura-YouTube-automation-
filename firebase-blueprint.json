@@ -224,6 +224,89 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "category", "actor", "action", "status", "createdAt", "updatedAt"]
+    },
+    "AutomationSettingRecord": {
+      "title": "AutomationSettingRecord",
+      "description": "Per-user global, channel, Drive monitor, and backend automation settings persisted on real updates.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "settingKey": { "type": "string" },
+        "scope": { "type": "string", "enum": ["GLOBAL", "CHANNEL", "DRIVE", "BACKEND", "MPT", "DIAGNOSTICS"] },
+        "enabled": { "type": "boolean" },
+        "publishingMode": { "type": "string", "enum": ["AUTONOMOUS", "APPROVAL_REQUIRED", "DRAFT_ONLY"] },
+        "dailyVideoLimit": { "type": "integer" },
+        "dailyBudgetUsd": { "type": "number" },
+        "monitoredFolderId": { "type": "string" },
+        "monitoredFolderName": { "type": "string" },
+        "excludePatterns": { "type": "string" },
+        "scheduleCron": { "type": "string" },
+        "preferredHoursCsv": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "settingKey", "scope", "enabled", "publishingMode", "dailyVideoLimit", "dailyBudgetUsd", "createdAt", "updatedAt"]
+    },
+    "FeatureRequestRecord": {
+      "title": "FeatureRequestRecord",
+      "description": "Real user-submitted feature requests and acceptance gate milestones.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "featureKey": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["REQUESTED", "PLANNED", "IN_PROGRESS", "COMPLETED", "REJECTED"] },
+        "testStatus": { "type": "string", "enum": ["PENDING", "PASSED", "FAILED"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "featureKey", "title", "category", "priority", "status", "testStatus", "createdAt", "updatedAt"]
+    },
+    "ToolInstallationRecord": {
+      "title": "ToolInstallationRecord",
+      "description": "Persistent installation, upgrade, enablement, and rollback records for AURA skills and open-source tools.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "toolId": { "type": "string" },
+        "toolName": { "type": "string" },
+        "sourcePlatform": { "type": "string", "enum": ["GITHUB", "HUGGING_FACE", "MCP", "LOCAL_CREATED", "BUILT_IN"] },
+        "version": { "type": "string" },
+        "category": { "type": "string" },
+        "installStatus": { "type": "string", "enum": ["INSTALLED", "ENABLED", "DISABLED", "UPGRADED", "ROLLED_BACK", "UNINSTALLED"] },
+        "license": { "type": "string" },
+        "securityStatus": { "type": "string", "enum": ["VERIFIED", "INSPECTED_SAFE", "NEEDS_REVIEW", "BLOCKED"] },
+        "rollbackVersion": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "toolId", "toolName", "sourcePlatform", "version", "category", "installStatus", "securityStatus", "createdAt", "updatedAt"]
+    },
+    "UpdateHistoryRecord": {
+      "title": "UpdateHistoryRecord",
+      "description": "Verified APK self-update checks, pre-update backups, installer launches, and rollback flags.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "updateId": { "type": "string" },
+        "packageId": { "type": "string" },
+        "versionTag": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "apkSha256": { "type": "string" },
+        "signatureMatched": { "type": "boolean" },
+        "backupPath": { "type": "string" },
+        "status": { "type": "string", "enum": ["CHECKED", "VERIFIED", "PROMPTED_INSTALL", "REJECTED", "ROLLED_BACK", "INSTALLED"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "updateId", "packageId", "versionTag", "versionCode", "signatureMatched", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -266,6 +349,22 @@
     "/users/{userId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogItem" },
       "description": "Execution history and audit logs."
+    },
+    "/users/{userId}/automation_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AutomationSettingRecord" },
+      "description": "Persistent global, channel, and Drive automation settings."
+    },
+    "/users/{userId}/feature_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/FeatureRequestRecord" },
+      "description": "User-submitted feature requests and acceptance gate status."
+    },
+    "/users/{userId}/tool_installations/{installId}": {
+      "schema": { "$ref": "#/entities/ToolInstallationRecord" },
+      "description": "Skill and open-source tool installation and rollback records."
+    },
+    "/users/{userId}/update_history/{updateId}": {
+      "schema": { "$ref": "#/entities/UpdateHistoryRecord" },
+      "description": "APK self-update verification and rollback history."
     }
   }
 }

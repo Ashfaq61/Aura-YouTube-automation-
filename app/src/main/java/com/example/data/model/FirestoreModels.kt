@@ -238,3 +238,78 @@ data class AuditLogItem(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class AutomationSettingRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val settingKey: String = "",
+    val scope: String = "GLOBAL", // GLOBAL, CHANNEL, DRIVE, BACKEND, MPT, DIAGNOSTICS
+    val enabled: Boolean = false,
+    val publishingMode: String = "APPROVAL_REQUIRED",
+    val dailyVideoLimit: Int = 2,
+    val dailyBudgetUsd: Double = 10.0,
+    val monitoredFolderId: String = "",
+    val monitoredFolderName: String = "",
+    val excludePatterns: String = "",
+    val scheduleCron: String = "",
+    val preferredHoursCsv: String = "",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FeatureRequestRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val featureKey: String = "",
+    val title: String = "",
+    val description: String = "",
+    val category: String = "AUTOMATION",
+    val priority: String = "MEDIUM", // HIGH, MEDIUM, LOW
+    val status: String = "REQUESTED", // REQUESTED, PLANNED, IN_PROGRESS, COMPLETED, REJECTED
+    val testStatus: String = "PENDING", // PENDING, PASSED, FAILED
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ToolInstallationRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val toolId: String = "",
+    val toolName: String = "",
+    val sourcePlatform: String = "LOCAL_CREATED", // GITHUB, HUGGING_FACE, MCP, LOCAL_CREATED, BUILT_IN
+    val version: String = "1.0.0",
+    val category: String = "Productivity",
+    val installStatus: String = "INSTALLED", // INSTALLED, ENABLED, DISABLED, UPGRADED, ROLLED_BACK, UNINSTALLED
+    val license: String = "",
+    val securityStatus: String = "VERIFIED", // VERIFIED, INSPECTED_SAFE, NEEDS_REVIEW, BLOCKED
+    val rollbackVersion: String = "",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UpdateHistoryRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val updateId: String = "",
+    val packageId: String = "",
+    val versionTag: String = "",
+    val versionCode: Int = 0,
+    val apkSha256: String = "",
+    val signatureMatched: Boolean = false,
+    val backupPath: String = "",
+    val status: String = "CHECKED", // CHECKED, VERIFIED, PROMPTED_INSTALL, REJECTED, ROLLED_BACK, INSTALLED
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

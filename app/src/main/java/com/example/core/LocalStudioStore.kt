@@ -4,11 +4,15 @@ import android.content.Context
 import com.example.data.model.AgentMessageRecord
 import com.example.data.model.AgentTaskRecord
 import com.example.data.model.AuditLogItem
+import com.example.data.model.AutomationSettingRecord
 import com.example.data.model.CommunityCommentItem
 import com.example.data.model.CompetitorProfile
 import com.example.data.model.DiscoveredToolItem
+import com.example.data.model.FeatureRequestRecord
 import com.example.data.model.ManagedChannel
+import com.example.data.model.ToolInstallationRecord
 import com.example.data.model.TrendOpportunity
+import com.example.data.model.UpdateHistoryRecord
 import com.example.data.model.UserCompanyProfile
 import com.example.data.model.VideoProductionJob
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +44,10 @@ class LocalStudioStore(context: Context) {
     private val _comments = MutableStateFlow(loadComments())
     private val _tools = MutableStateFlow(loadTools())
     private val _auditLogs = MutableStateFlow(loadAuditLogs())
+    private val _automationSettings = MutableStateFlow(loadAutomationSettings())
+    private val _featureRequests = MutableStateFlow(loadFeatureRequests())
+    private val _toolInstallations = MutableStateFlow(loadToolInstallations())
+    private val _updateHistory = MutableStateFlow(loadUpdateHistory())
 
     fun observeProfile(): Flow<UserCompanyProfile> = _profile.asStateFlow()
     fun observeChannels(): Flow<List<ManagedChannel>> = _channels.asStateFlow()
@@ -51,6 +59,10 @@ class LocalStudioStore(context: Context) {
     fun observeComments(): Flow<List<CommunityCommentItem>> = _comments.asStateFlow()
     fun observeTools(): Flow<List<DiscoveredToolItem>> = _tools.asStateFlow()
     fun observeAuditLogs(): Flow<List<AuditLogItem>> = _auditLogs.asStateFlow()
+    fun observeAutomationSettings(): Flow<List<AutomationSettingRecord>> = _automationSettings.asStateFlow()
+    fun observeFeatureRequests(): Flow<List<FeatureRequestRecord>> = _featureRequests.asStateFlow()
+    fun observeToolInstallations(): Flow<List<ToolInstallationRecord>> = _toolInstallations.asStateFlow()
+    fun observeUpdateHistory(): Flow<List<UpdateHistoryRecord>> = _updateHistory.asStateFlow()
 
     @Synchronized
     fun updateProfile(
@@ -344,6 +356,101 @@ class LocalStudioStore(context: Context) {
     }
 
     @Synchronized
+    fun saveAutomationSetting(setting: AutomationSettingRecord): String {
+        val id = setting.id.ifBlank { setting.settingKey.ifBlank { "local_set_${UUID.randomUUID().toString().take(8)}" } }
+        val item = setting.copy(id = id, userId = LOCAL_UID)
+        val list = _automationSettings.value.filterNot { it.id == id }.toMutableList().apply { add(0, item) }.take(80)
+        _automationSettings.value = list
+        saveJsonArray(KEY_AUTOMATION_SETTINGS, list.map { s ->
+            JSONObject().apply {
+                put("id", s.id)
+                put("settingKey", s.settingKey)
+                put("scope", s.scope)
+                put("enabled", s.enabled)
+                put("publishingMode", s.publishingMode)
+                put("dailyVideoLimit", s.dailyVideoLimit)
+                put("dailyBudgetUsd", s.dailyBudgetUsd)
+                put("monitoredFolderId", s.monitoredFolderId)
+                put("monitoredFolderName", s.monitoredFolderName)
+                put("excludePatterns", s.excludePatterns)
+                put("scheduleCron", s.scheduleCron)
+                put("preferredHoursCsv", s.preferredHoursCsv)
+                put("notes", s.notes)
+            }
+        })
+        return id
+    }
+
+    @Synchronized
+    fun saveFeatureRequest(request: FeatureRequestRecord): String {
+        val id = request.id.ifBlank { request.featureKey.ifBlank { "local_req_${UUID.randomUUID().toString().take(8)}" } }
+        val item = request.copy(id = id, userId = LOCAL_UID)
+        val list = _featureRequests.value.filterNot { it.id == id }.toMutableList().apply { add(0, item) }.take(100)
+        _featureRequests.value = list
+        saveJsonArray(KEY_FEATURE_REQUESTS, list.map { r ->
+            JSONObject().apply {
+                put("id", r.id)
+                put("featureKey", r.featureKey)
+                put("title", r.title)
+                put("description", r.description)
+                put("category", r.category)
+                put("priority", r.priority)
+                put("status", r.status)
+                put("testStatus", r.testStatus)
+                put("notes", r.notes)
+            }
+        })
+        return id
+    }
+
+    @Synchronized
+    fun saveToolInstallation(record: ToolInstallationRecord): String {
+        val id = record.id.ifBlank { "local_inst_${UUID.randomUUID().toString().take(8)}" }
+        val item = record.copy(id = id, userId = LOCAL_UID)
+        val list = _toolInstallations.value.filterNot { it.id == id }.toMutableList().apply { add(0, item) }.take(120)
+        _toolInstallations.value = list
+        saveJsonArray(KEY_TOOL_INSTALLATIONS, list.map { t ->
+            JSONObject().apply {
+                put("id", t.id)
+                put("toolId", t.toolId)
+                put("toolName", t.toolName)
+                put("sourcePlatform", t.sourcePlatform)
+                put("version", t.version)
+                put("category", t.category)
+                put("installStatus", t.installStatus)
+                put("license", t.license)
+                put("securityStatus", t.securityStatus)
+                put("rollbackVersion", t.rollbackVersion)
+                put("notes", t.notes)
+            }
+        })
+        return id
+    }
+
+    @Synchronized
+    fun saveUpdateHistory(record: UpdateHistoryRecord): String {
+        val id = record.id.ifBlank { record.updateId.ifBlank { "local_upd_${UUID.randomUUID().toString().take(8)}" } }
+        val item = record.copy(id = id, userId = LOCAL_UID, updateId = record.updateId.ifBlank { id })
+        val list = _updateHistory.value.filterNot { it.id == id }.toMutableList().apply { add(0, item) }.take(80)
+        _updateHistory.value = list
+        saveJsonArray(KEY_UPDATE_HISTORY, list.map { u ->
+            JSONObject().apply {
+                put("id", u.id)
+                put("updateId", u.updateId)
+                put("packageId", u.packageId)
+                put("versionTag", u.versionTag)
+                put("versionCode", u.versionCode)
+                put("apkSha256", u.apkSha256)
+                put("signatureMatched", u.signatureMatched)
+                put("backupPath", u.backupPath)
+                put("status", u.status)
+                put("notes", u.notes)
+            }
+        })
+        return id
+    }
+
+    @Synchronized
     fun deleteItem(subcollection: String, docId: String) {
         when (subcollection) {
             "channels" -> _channels.value = _channels.value.filterNot { it.id == docId }
@@ -352,6 +459,10 @@ class LocalStudioStore(context: Context) {
             "productions" -> _productions.value = _productions.value.filterNot { it.id == docId }
             "discovered_tools" -> _tools.value = _tools.value.filterNot { it.id == docId }
             "community_comments" -> _comments.value = _comments.value.filterNot { it.id == docId }
+            "automation_settings" -> _automationSettings.value = _automationSettings.value.filterNot { it.id == docId }
+            "feature_requests" -> _featureRequests.value = _featureRequests.value.filterNot { it.id == docId }
+            "tool_installations" -> _toolInstallations.value = _toolInstallations.value.filterNot { it.id == docId }
+            "update_history" -> _updateHistory.value = _updateHistory.value.filterNot { it.id == docId }
         }
     }
 
@@ -574,6 +685,73 @@ class LocalStudioStore(context: Context) {
         )
     }
 
+    private fun loadAutomationSettings(): List<AutomationSettingRecord> = readJsonArray(KEY_AUTOMATION_SETTINGS).map { o ->
+        AutomationSettingRecord(
+            id = o.optString("id"),
+            userId = LOCAL_UID,
+            settingKey = o.optString("settingKey"),
+            scope = o.optString("scope", "GLOBAL"),
+            enabled = o.optBoolean("enabled", false),
+            publishingMode = o.optString("publishingMode", "APPROVAL_REQUIRED"),
+            dailyVideoLimit = o.optInt("dailyVideoLimit", 2),
+            dailyBudgetUsd = o.optDouble("dailyBudgetUsd", 10.0),
+            monitoredFolderId = o.optString("monitoredFolderId"),
+            monitoredFolderName = o.optString("monitoredFolderName"),
+            excludePatterns = o.optString("excludePatterns"),
+            scheduleCron = o.optString("scheduleCron"),
+            preferredHoursCsv = o.optString("preferredHoursCsv"),
+            notes = o.optString("notes")
+        )
+    }
+
+    private fun loadFeatureRequests(): List<FeatureRequestRecord> = readJsonArray(KEY_FEATURE_REQUESTS).map { o ->
+        FeatureRequestRecord(
+            id = o.optString("id"),
+            userId = LOCAL_UID,
+            featureKey = o.optString("featureKey"),
+            title = o.optString("title"),
+            description = o.optString("description"),
+            category = o.optString("category", "AUTOMATION"),
+            priority = o.optString("priority", "MEDIUM"),
+            status = o.optString("status", "REQUESTED"),
+            testStatus = o.optString("testStatus", "PENDING"),
+            notes = o.optString("notes")
+        )
+    }
+
+    private fun loadToolInstallations(): List<ToolInstallationRecord> = readJsonArray(KEY_TOOL_INSTALLATIONS).map { o ->
+        ToolInstallationRecord(
+            id = o.optString("id"),
+            userId = LOCAL_UID,
+            toolId = o.optString("toolId"),
+            toolName = o.optString("toolName"),
+            sourcePlatform = o.optString("sourcePlatform", "LOCAL_CREATED"),
+            version = o.optString("version", "1.0.0"),
+            category = o.optString("category", "Productivity"),
+            installStatus = o.optString("installStatus", "INSTALLED"),
+            license = o.optString("license"),
+            securityStatus = o.optString("securityStatus", "VERIFIED"),
+            rollbackVersion = o.optString("rollbackVersion"),
+            notes = o.optString("notes")
+        )
+    }
+
+    private fun loadUpdateHistory(): List<UpdateHistoryRecord> = readJsonArray(KEY_UPDATE_HISTORY).map { o ->
+        UpdateHistoryRecord(
+            id = o.optString("id"),
+            userId = LOCAL_UID,
+            updateId = o.optString("updateId"),
+            packageId = o.optString("packageId"),
+            versionTag = o.optString("versionTag"),
+            versionCode = o.optInt("versionCode", 0),
+            apkSha256 = o.optString("apkSha256"),
+            signatureMatched = o.optBoolean("signatureMatched", false),
+            backupPath = o.optString("backupPath"),
+            status = o.optString("status", "CHECKED"),
+            notes = o.optString("notes")
+        )
+    }
+
     private fun saveJsonArray(key: String, objects: List<JSONObject>) {
         val arr = JSONArray()
         objects.forEach { arr.put(it) }
@@ -606,5 +784,9 @@ class LocalStudioStore(context: Context) {
         private const val KEY_COMMENTS = "comments_json"
         private const val KEY_TOOLS = "tools_json"
         private const val KEY_AUDIT_LOGS = "audit_logs_json"
+        private const val KEY_AUTOMATION_SETTINGS = "automation_settings_json"
+        private const val KEY_FEATURE_REQUESTS = "feature_requests_json"
+        private const val KEY_TOOL_INSTALLATIONS = "tool_installations_json"
+        private const val KEY_UPDATE_HISTORY = "update_history_json"
     }
 }

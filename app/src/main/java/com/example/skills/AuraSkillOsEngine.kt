@@ -15,6 +15,7 @@ import com.example.data.local.SkillEntity
 import com.example.data.local.SkillVersionHistoryEntity
 import com.example.data.local.SkillWorkflowEntity
 import com.example.data.local.TelemetryMetricEntity
+import com.example.data.model.ToolInstallationRecord
 import com.example.data.remote.AuraFirestoreRepository
 import com.example.data.remote.BackendSyncClient
 import com.example.data.remote.GitHubClient
@@ -374,6 +375,20 @@ class AuraSkillOsEngine(
                 securityNotes = "Assigned to $nextAgents"
             )
         )
+        firestore?.saveToolInstallation(
+            ToolInstallationRecord(
+                id = updated.skillId,
+                toolId = updated.skillId,
+                toolName = updated.name,
+                sourcePlatform = updated.sourcePlatform,
+                version = updated.version,
+                category = updated.category,
+                installStatus = "INSTALLED",
+                license = updated.license,
+                securityStatus = updated.securityStatus,
+                notes = "Assigned agents: $nextAgents"
+            )
+        )
         firestore?.appendAuditLog("SKILL_OS", "OWNER", "Installed skill ${updated.name}", "Agents=$nextAgents", "SUCCESS")
         Result.success(updated)
     }
@@ -393,6 +408,20 @@ class AuraSkillOsEngine(
                 version = updated.version,
                 action = if (enabled) "ENABLED" else "DISABLED",
                 snapshotJson = skillToJson(updated).toString()
+            )
+        )
+        firestore?.saveToolInstallation(
+            ToolInstallationRecord(
+                id = updated.skillId,
+                toolId = updated.skillId,
+                toolName = updated.name,
+                sourcePlatform = updated.sourcePlatform,
+                version = updated.version,
+                category = updated.category,
+                installStatus = if (enabled) "ENABLED" else "DISABLED",
+                license = updated.license,
+                securityStatus = updated.securityStatus,
+                notes = "Runtime toggled to enabled=$enabled"
             )
         )
         Result.success(updated)
@@ -435,6 +464,21 @@ class AuraSkillOsEngine(
                 testOutput = "Upgrade verified prior to activation"
             )
         )
+        firestore?.saveToolInstallation(
+            ToolInstallationRecord(
+                id = updated.skillId,
+                toolId = updated.skillId,
+                toolName = updated.name,
+                sourcePlatform = updated.sourcePlatform,
+                version = nextVersion,
+                category = updated.category,
+                installStatus = "UPGRADED",
+                license = updated.license,
+                securityStatus = updated.securityStatus,
+                rollbackVersion = skill.version,
+                notes = "Upgraded from v${skill.version} to v$nextVersion after security & unit tests."
+            )
+        )
         Result.success(updated)
     }
 
@@ -464,6 +508,21 @@ class AuraSkillOsEngine(
                 action = "ROLLED_BACK",
                 snapshotJson = skillToJson(restored).toString(),
                 testOutput = "Restored snapshot v${restored.version}"
+            )
+        )
+        firestore?.saveToolInstallation(
+            ToolInstallationRecord(
+                id = restored.skillId,
+                toolId = restored.skillId,
+                toolName = restored.name,
+                sourcePlatform = restored.sourcePlatform,
+                version = restored.version,
+                category = restored.category,
+                installStatus = "ROLLED_BACK",
+                license = restored.license,
+                securityStatus = restored.securityStatus,
+                rollbackVersion = skill.version,
+                notes = "Rolled back from v${skill.version} to verified snapshot v${restored.version}."
             )
         )
         Result.success(restored)

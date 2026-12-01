@@ -84,6 +84,11 @@ data class FirebaseDiagnosticSnapshot(
     val mptConnected: Boolean = false,
     val mptStatus: String = "UNVERIFIED",
     val mptDetail: String = "Tap 'Test Again' to check MoneyPrinterTurbo backend.",
+    val firestoreRegion: String = FirebaseDiagnostics.EXPECTED_FIRESTORE_REGION,
+    val firestoreWriteVerified: Boolean = false,
+    val firestoreWriteStatus: String = "UNVERIFIED",
+    val firestoreWriteDetail: String = "Sign in with Google and run probe to verify Firestore CRUD.",
+    val syncedCollectionCounts: Map<String, Int> = emptyMap(),
     val diagnosticLogs: List<String> = emptyList(),
     val lastDiagnosticsRunMs: Long = 0L
 )
@@ -99,6 +104,7 @@ object FirebaseDiagnostics {
     const val EXPECTED_FIREBASE_PROJECT_NUMBER = "415743510022"
     const val EXPECTED_FIREBASE_APP_ID = "1:415743510022:android:32dc5e24234caebbd16587"
     const val EXPECTED_PACKAGE_NAME = "com.aistudio.auraai.ytkmpq"
+    const val EXPECTED_FIRESTORE_REGION = "asia-east1"
     const val APPROVED_PRODUCTION_SHA1 = "27:77:F8:0E:12:19:A3:DD:F9:CD:F2:37:6C:05:3D:A4:63:7F:DC:AB"
     const val EXPECTED_DEBUG_SHA1 = "8E:2D:92:B5:55:8D:53:59:A9:5F:6D:9A:75:59:2F:B0:3C:A2:34:54"
     const val OBSERVED_EPHEMERAL_SHA1 = "1A:A2:8F:CB:9C:16:F0:42:A9:AF:F8:2E:51:C6:8D:E8:A6:1F:CA:03"
@@ -154,7 +160,24 @@ object FirebaseDiagnostics {
     @Volatile
     private var lastDiagnosticsRunAtMs: Long = 0L
 
+    @Volatile
+    private var lastFirestoreWriteVerified: Boolean = false
+
+    @Volatile
+    private var lastFirestoreWriteStatus: String = "UNVERIFIED"
+
+    @Volatile
+    private var lastFirestoreWriteDetail: String = "Sign in with Google and run probe to verify Firestore CRUD."
+
+    @Volatile
+    private var latestSyncCounts: Map<String, Int> = emptyMap()
+
     private val logBuffer = ArrayDeque<String>(45)
+
+    fun updateSyncCounts(counts: Map<String, Int>) {
+        latestSyncCounts = counts
+        _state.value = _state.value.copy(syncedCollectionCounts = counts)
+    }
 
     fun appendDiagnosticLog(message: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -370,6 +393,11 @@ object FirebaseDiagnostics {
             mptConnected = lastMptConnected,
             mptStatus = lastMptStatus,
             mptDetail = lastMptDetail,
+            firestoreRegion = EXPECTED_FIRESTORE_REGION,
+            firestoreWriteVerified = lastFirestoreWriteVerified,
+            firestoreWriteStatus = lastFirestoreWriteStatus,
+            firestoreWriteDetail = lastFirestoreWriteDetail,
+            syncedCollectionCounts = latestSyncCounts,
             diagnosticLogs = logsCopy,
             lastDiagnosticsRunMs = lastDiagnosticsRunAtMs
         )
@@ -381,7 +409,8 @@ object FirebaseDiagnostics {
         context: Context,
         modelClient: ModelProviderClient,
         vault: CryptoVault,
-        providerDao: ProviderConfigDao
+        providerDao: ProviderConfigDao,
+        firestoreRepo: AuraFirestoreRepository? = null
     ): FirebaseDiagnosticSnapshot = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -399,6 +428,9 @@ object FirebaseDiagnostics {
             lastFirebaseConnected = false
             lastFirebaseStatus = "DISCONNECTED"
             lastFirebaseDetail = "FirebaseApp is not initialized. Ensure app/google-services.json matches $EXPECTED_PACKAGE_NAME."
+            lastFirestoreWriteVerified = false
+            lastFirestoreWriteStatus = "DISCONNECTED"
+            lastFirestoreWriteDetail = "FirebaseApp is not initialized."
             appendDiagnosticLog("Firebase: DISCONNECTED (FirebaseApp not initialized)")
         } else {
             val db = AuraFirestoreRepository.resolveFirestoreInstance(appCtx)
@@ -407,6 +439,9 @@ object FirebaseDiagnostics {
                 lastFirebaseConnected = false
                 lastFirebaseStatus = "DISCONNECTED"
                 lastFirebaseDetail = "Firestore instance unavailable."
+                lastFirestoreWriteVerified = false
+                lastFirestoreWriteStatus = "DISCONNECTED"
+                lastFirestoreWriteDetail = "Firestore instance unavailable."
                 appendDiagnosticLog("Firebase: DISCONNECTED (Firestore instance null)")
             } else {
                 try {
@@ -421,7 +456,7 @@ object FirebaseDiagnostics {
                     lastFirebaseConnected = true
                     lastFirebaseStatus = "CONNECTED"
                     lastFirebaseDetail = if (currentUser != null) {
-                        "Verified live Firestore read for ${currentUser.email ?: currentUser.uid}."
+                        "Verified live Firestore server read for ${currentUser.email ?: currentUser.uid}."
                     } else {
                         "Firestore backend reachable."
                     }
@@ -444,6 +479,29 @@ object FirebaseDiagnostics {
                         lastFirebaseDetail = fse?.let { "${it.code}: ${it.localizedMessage}" }
                             ?: (e.localizedMessage ?: "Firebase probe timed out or unreachable")
                         appendDiagnosticLog("Firebase: DISCONNECTED ($lastFirebaseDetail)")
+                    }
+                }
+
+                // 2b. Authenticated Firestore CRUD verification (set -> server get -> update -> delete)
+                if (currentUser == null) {
+                    lastFirestoreWriteVerified = false
+                    lastFirestoreWriteStatus = "AUTH_REQUIRED"
+                    lastFirestoreWriteDetail = "Sign in with Google required to verify authenticated Firestore read/write/delete."
+                    appendDiagnosticLog("Firestore CRUD Probe: skipped (Google Sign-In required)")
+                } else {
+                    val probeRepo = firestoreRepo ?: AuraFirestoreRepository(appCtx)
+                    val writeRes = probeRepo.verifyAuthenticatedRoundTripProbe()
+                    if (writeRes.isSuccess) {
+                        lastFirestoreWriteVerified = true
+                        lastFirestoreWriteStatus = "VERIFIED"
+                        lastFirestoreWriteDetail = writeRes.getOrThrow()
+                        appendDiagnosticLog("Firestore CRUD Probe: VERIFIED (${lastFirestoreWriteDetail})")
+                    } else {
+                        lastFirestoreWriteVerified = false
+                        lastFirestoreWriteStatus = "FAILED"
+                        lastFirestoreWriteDetail = writeRes.exceptionOrNull()?.localizedMessage
+                            ?: "Firestore CRUD verification failed."
+                        appendDiagnosticLog("Firestore CRUD Probe: FAILED ($lastFirestoreWriteDetail)")
                     }
                 }
             }
