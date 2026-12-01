@@ -10,6 +10,11 @@ on:
 jobs:
   build_debug_apk:
     runs-on: ubuntu-latest
+    env:
+      AURA_KEYSTORE_PATH: ${{ runner.temp }}/aura-release.keystore
+      AURA_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      AURA_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      AURA_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
     steps:
       - name: Checkout Repository
@@ -29,34 +34,30 @@ jobs:
       - name: Decode & Validate Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           EXPECTED_APK_SHA1: ${{ vars.EXPECTED_APK_SHA1 || '6F:65:A2:5D:D5:77:B0:6D:FC:9E:03:34:2E:62:0E:6F:D1:AA:9E:27' }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$AURA_KEYSTORE_PASSWORD" ] || [ -z "$AURA_KEY_ALIAS" ] || [ -z "$AURA_KEY_PASSWORD" ]; then
             echo "ERROR: Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
             echo "Refusing to generate an ephemeral keystore or fall back to default/unsigned debug builds."
             exit 1
           fi
 
-          KEYSTORE_FILE="${{ runner.temp }}/aura-signing.keystore"
-          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > "$KEYSTORE_FILE"; then
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > "$AURA_KEYSTORE_PATH"; then
             echo "ERROR: Failed to Base64-decode KEYSTORE_BASE64."
-            rm -f "$KEYSTORE_FILE"
+            rm -f "$AURA_KEYSTORE_PATH"
             exit 1
           fi
-          chmod 600 "$KEYSTORE_FILE"
+          chmod 600 "$AURA_KEYSTORE_PATH"
 
-          if [ ! -s "$KEYSTORE_FILE" ]; then
+          if [ ! -s "$AURA_KEYSTORE_PATH" ]; then
             echo "ERROR: Decoded keystore file is empty."
-            rm -f "$KEYSTORE_FILE"
+            rm -f "$AURA_KEYSTORE_PATH"
             exit 1
           fi
 
-          if ! CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" 2>/dev/null)"; then
+          if ! CERT_INFO="$(keytool -list -v -keystore "$AURA_KEYSTORE_PATH" -storepass:env AURA_KEYSTORE_PASSWORD -alias "$AURA_KEY_ALIAS" 2>/dev/null)"; then
             echo "ERROR: Decoded keystore cannot be opened with KEYSTORE_PASSWORD or KEY_ALIAS was not found."
-            rm -f "$KEYSTORE_FILE"
+            rm -f "$AURA_KEYSTORE_PATH"
             exit 1
           fi
 
@@ -64,7 +65,7 @@ jobs:
           KEYSTORE_SHA256="$(printf '%s\n' "$CERT_INFO" | grep -iE 'SHA256:' | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//I' | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
           if [ -z "$KEYSTORE_SHA1" ]; then
             echo "ERROR: Could not extract SHA-1 fingerprint from decoded keystore."
-            rm -f "$KEYSTORE_FILE"
+            rm -f "$AURA_KEYSTORE_PATH"
             exit 1
           fi
 
@@ -75,14 +76,11 @@ jobs:
           EXPECTED_NORM="$(printf '%s' "$EXPECTED_APK_SHA1" | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
           if [ "$KEYSTORE_SHA1" != "$EXPECTED_NORM" ]; then
             echo "ERROR: Decoded keystore SHA-1 ($KEYSTORE_SHA1) does not match expected SHA-1 ($EXPECTED_NORM)."
-            rm -f "$KEYSTORE_FILE"
+            rm -f "$AURA_KEYSTORE_PATH"
             exit 1
           fi
 
-          {
-            echo "AURA_KEYSTORE_PATH=$KEYSTORE_FILE"
-            echo "EXPECTED_KEYSTORE_SHA1=$KEYSTORE_SHA1"
-          } >> "$GITHUB_ENV"
+          echo "EXPECTED_KEYSTORE_SHA1=$KEYSTORE_SHA1" >> "$GITHUB_ENV"
 
       - name: Restore Google Services Config
         env:
@@ -107,16 +105,7 @@ jobs:
           fi
 
       - name: Build Signed Debug APK
-        env:
-          AURA_KEYSTORE_PATH: ${{ env.AURA_KEYSTORE_PATH }}
-          AURA_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          AURA_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          AURA_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$AURA_KEYSTORE_PATH" ] || [ ! -s "$AURA_KEYSTORE_PATH" ] || [ -z "$AURA_KEYSTORE_PASSWORD" ] || [ -z "$AURA_KEY_ALIAS" ] || [ -z "$AURA_KEY_PASSWORD" ]; then
-            echo "ERROR: Missing AURA_KEYSTORE_* signing environment variables before Gradle build."
-            exit 1
-          fi
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
             ./gradlew clean :app:assembleDebug
@@ -143,7 +132,7 @@ jobs:
       - name: Cleanup Temporary Signing Files
         if: always()
         run: |
-          rm -f "${{ runner.temp }}/aura-signing.keystore"
+          rm -f "$AURA_KEYSTORE_PATH"
 
       - name: Upload Debug APK & Signing Report
         uses: actions/upload-artifact@v4
