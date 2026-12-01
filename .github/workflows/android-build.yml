@@ -26,24 +26,24 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore
+      - name: Restore Persistent Debug Keystore (Never Ephemeral)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           K_B64="${DEBUG_KEYSTORE_BASE64:-$KEYSTORE_BASE64}"
           if [ -n "$K_B64" ]; then
+            echo "Restoring debug.keystore from GitHub Secret..."
             printf '%s' "$K_B64" | tr -d ' \n\r' | base64 -d > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -keypass android -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          elif [ -f debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from repository debug.keystore.base64..."
+            tr -d ' \n\r' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "ERROR: Neither DEBUG_KEYSTORE_BASE64 secret nor debug.keystore.base64 exists."
+            echo "Refusing to generate a random ephemeral keystore because that changes SHA-1 and breaks Firebase/OAuth."
+            exit 1
           fi
-          ls -l debug.keystore
-
-      - name: Verify keystore
-        run: keytool -list -keystore debug.keystore -storepass android | head -5
+          keytool -list -v -keystore debug.keystore -storepass android | grep -E 'Alias|SHA1:|SHA256:'
 
       - name: Restore Google Services Config
         env:
@@ -52,51 +52,40 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             echo "Restoring app/google-services.json from secret..."
             printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \n\r' | base64 -d > app/google-services.json
-            ls -l app/google-services.json
+          elif [ -f app/google-services.json ]; then
+            echo "Using repository app/google-services.json"
           else
-            echo "GOOGLE_SERVICES_JSON_BASE64 secret not set; build will run in unconfigured/local-capable mode if file is absent."
+            echo "WARNING: app/google-services.json absent; Firebase will run in unconfigured/local-capable fallback mode."
           fi
 
-      - name: Run Unit Tests
-        continue-on-error: true
+      - name: Run Unit & Robolectric Tests
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew testDebugUnitTest
+            ./gradlew :app:testDebugUnitTest
           else
-            gradle testDebugUnitTest
+            gradle :app:testDebugUnitTest
           fi
 
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug
+            ./gradlew :app:assembleDebug
           else
-            gradle assembleDebug
+            gradle :app:assembleDebug
           fi
 
-      - name: Run Gradle Signing Report
+      - name: Verify Debug APK Signing Certificate
+        env:
+          EXPECTED_DEBUG_SHA1: ${{ vars.APPROVED_DEBUG_SHA1 || '8E:2D:92:B5:55:8D:53:59:A9:5F:6D:9A:75:59:2F:B0:3C:A2:34:54' }}
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew :app:signingReport
-          else
-            gradle :app:signingReport
-          fi
+          chmod +x scripts/verify_apk_signature.sh
+          scripts/verify_apk_signature.sh "app/build/outputs/apk/debug/*.apk" "$EXPECTED_DEBUG_SHA1" "true" "debug-signing-report.txt"
 
-      - name: Inspect Signed APK Fingerprints
-        run: |
-          echo "Inspecting signed APK certificate fingerprints..."
-          for apk in app/build/outputs/apk/debug/*.apk; do
-            if [ -f "$apk" ]; then
-              echo "=== Certificate for $apk ==="
-              keytool -printcert -jarfile "$apk" || true
-            fi
-          done
-
-      - name: Upload Debug APK Artifact
+      - name: Upload Debug APK & Signing Report
         uses: actions/upload-artifact@v4
         with:
           name: aura-ai-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            debug-signing-report.txt

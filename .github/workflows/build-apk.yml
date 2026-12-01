@@ -1,8 +1,10 @@
 name: Build Android Debug APK
+
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
 jobs:
   build_apk:
     runs-on: ubuntu-latest
@@ -15,26 +17,34 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-      - name: Prepare debug keystore
+      - name: Restore Persistent Debug Keystore (Never Ephemeral)
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -keypass android -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d ' \n\r' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "ERROR: DEBUG_KEYSTORE_BASE64 and debug.keystore.base64 are missing. Refusing ephemeral key generation."
+            exit 1
           fi
+          keytool -list -v -keystore debug.keystore -storepass android | grep -E 'Alias|SHA1:|SHA256:'
       - name: Run Unit Tests
-        continue-on-error: true
         run: |
-          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew testDebugUnitTest; else gradle testDebugUnitTest; fi
+          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest; else gradle :app:testDebugUnitTest; fi
       - name: Build Debug APK
         run: |
-          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew assembleDebug; else gradle assembleDebug; fi
+          if [ -f "./gradlew" ]; then ./gradlew :app:assembleDebug; else gradle :app:assembleDebug; fi
+      - name: Verify Debug APK Signature
+        env:
+          EXPECTED_DEBUG_SHA1: ${{ vars.APPROVED_DEBUG_SHA1 || '8E:2D:92:B5:55:8D:53:59:A9:5F:6D:9A:75:59:2F:B0:3C:A2:34:54' }}
+        run: |
+          chmod +x scripts/verify_apk_signature.sh
+          scripts/verify_apk_signature.sh "app/build/outputs/apk/debug/*.apk" "$EXPECTED_DEBUG_SHA1" "true" "debug-signing-report.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: aura-ai-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            debug-signing-report.txt

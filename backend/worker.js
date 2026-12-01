@@ -20,6 +20,17 @@ export async function processNextJob(jobQueue = queue, stepExecutor = null, agen
     let summary;
     if (stepExecutor) {
       summary = await stepExecutor(pending);
+    } else if (pending.type === 'MONEYPRINTER_VIDEO' && pending.payload?.taskId) {
+      const mptUrl = (process.env.MONEYPRINTER_URL || '').replace(/\/+$/, '');
+      if (!mptUrl) throw new Error('MONEYPRINTER_URL not configured in backend worker');
+      const headers = { Accept: 'application/json' };
+      if (process.env.MONEYPRINTER_API_KEY) headers['x-api-key'] = process.env.MONEYPRINTER_API_KEY;
+      const resp = await fetch(`${mptUrl}/api/v1/tasks/${encodeURIComponent(pending.payload.taskId)}`, { headers });
+      if (!resp.ok) throw new Error(`MoneyPrinterTurbo status HTTP ${resp.status}`);
+      const json = await resp.json();
+      const stateCode = json?.data?.state ?? json?.state ?? 0;
+      if (stateCode === -1) throw new Error(json?.data?.error || 'MoneyPrinterTurbo render failed');
+      summary = `MoneyPrinterTurbo task ${pending.payload.taskId} state=${stateCode} progress=${json?.data?.progress ?? 0}%`;
     } else if (pending.type === 'AGENCY_SPECIALIST' && pending.payload?.agentId) {
       const execRes = agencyStore.executeAgentTask({
         agentId: pending.payload.agentId,

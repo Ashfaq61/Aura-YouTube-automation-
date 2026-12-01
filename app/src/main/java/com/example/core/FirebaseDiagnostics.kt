@@ -12,7 +12,9 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.data.local.ProviderConfigDao
 import com.example.data.remote.AuraFirestoreRepository
+import com.example.data.remote.GoogleDriveClient
 import com.example.data.remote.ModelProviderClient
+import com.example.data.remote.MoneyPrinterTurboClient
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
@@ -73,6 +75,15 @@ data class FirebaseDiagnosticSnapshot(
     val networkTransport: String = "",
     val apkSha1: String = "",
     val apkSha256: String = "",
+    val expectedProductionSha1: String = FirebaseDiagnostics.APPROVED_PRODUCTION_SHA1,
+    val expectedDebugSha1: String = FirebaseDiagnostics.EXPECTED_DEBUG_SHA1,
+    val signingCertificateRole: String = "UNAVAILABLE",
+    val driveConnected: Boolean = false,
+    val driveAuthStatus: String = "DISCONNECTED",
+    val mptConfigured: Boolean = false,
+    val mptConnected: Boolean = false,
+    val mptStatus: String = "UNVERIFIED",
+    val mptDetail: String = "Tap 'Test Again' to check MoneyPrinterTurbo backend.",
     val diagnosticLogs: List<String> = emptyList(),
     val lastDiagnosticsRunMs: Long = 0L
 )
@@ -88,6 +99,9 @@ object FirebaseDiagnostics {
     const val EXPECTED_FIREBASE_PROJECT_NUMBER = "415743510022"
     const val EXPECTED_FIREBASE_APP_ID = "1:415743510022:android:32dc5e24234caebbd16587"
     const val EXPECTED_PACKAGE_NAME = "com.aistudio.auraai.ytkmpq"
+    const val APPROVED_PRODUCTION_SHA1 = "27:77:F8:0E:12:19:A3:DD:F9:CD:F2:37:6C:05:3D:A4:63:7F:DC:AB"
+    const val EXPECTED_DEBUG_SHA1 = "8E:2D:92:B5:55:8D:53:59:A9:5F:6D:9A:75:59:2F:B0:3C:A2:34:54"
+    const val OBSERVED_EPHEMERAL_SHA1 = "1A:A2:8F:CB:9C:16:F0:42:A9:AF:F8:2E:51:C6:8D:E8:A6:1F:CA:03"
 
     private val _state = MutableStateFlow(FirebaseDiagnosticSnapshot())
     val state: StateFlow<FirebaseDiagnosticSnapshot> = _state.asStateFlow()
@@ -127,6 +141,15 @@ object FirebaseDiagnostics {
 
     @Volatile
     private var lastOllamaDetail: String = "Tap 'Test Again' to check Ollama (/api/tags & /api/chat)."
+
+    @Volatile
+    private var lastMptConnected: Boolean = false
+
+    @Volatile
+    private var lastMptStatus: String = "UNVERIFIED"
+
+    @Volatile
+    private var lastMptDetail: String = "Tap 'Test Again' to check MoneyPrinterTurbo backend."
 
     @Volatile
     private var lastDiagnosticsRunAtMs: Long = 0L
@@ -203,6 +226,17 @@ object FirebaseDiagnostics {
         }
     }
 
+    fun classifySigningCertificateRole(sha1: String): String {
+        val clean = sha1.trim()
+        return when {
+            clean.equals(APPROVED_PRODUCTION_SHA1, ignoreCase = true) -> "PRODUCTION_VERIFIED"
+            clean.equals(EXPECTED_DEBUG_SHA1, ignoreCase = true) -> "DEBUG_CERT"
+            clean.equals(OBSERVED_EPHEMERAL_SHA1, ignoreCase = true) -> "EPHEMERAL_MISMATCH"
+            clean.isNotBlank() -> "UNAPPROVED_CERT"
+            else -> "UNAVAILABLE"
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun detectApkSigningFingerprints(context: Context): Pair<String, String> {
         return try {
@@ -263,10 +297,17 @@ object FirebaseDiagnostics {
 
         val (netOnline, netStatus, netTransport) = checkNetworkStatus(appCtx)
         val (sha1, sha256) = detectApkSigningFingerprints(appCtx)
+        val certRole = classifySigningCertificateRole(sha1)
         val effectiveVault = vault ?: runCatching { CryptoVault(appCtx) }.getOrNull()
         val configuredKeys = effectiveVault?.listConfiguredKeys()?.filter { key ->
             key in TRACKED_KEY_SLOTS && effectiveVault.hasSecret(key)
         }.orEmpty()
+        val driveClientSnapshot = effectiveVault?.let { runCatching { GoogleDriveClient(it) }.getOrNull() }
+        val driveIsConnected = driveClientSnapshot?.isConnected() ?: false
+        val driveStatus = driveClientSnapshot?.getAuthStatus() ?: "DISCONNECTED"
+        val mptConfigured = effectiveVault?.let {
+            runCatching { MoneyPrinterTurboClient(it).isConfigured() }.getOrDefault(false)
+        } ?: false
 
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val fbLastOk = prefs.getLong(KEY_FB_LAST_OK, 0L)
@@ -320,6 +361,15 @@ object FirebaseDiagnostics {
             networkTransport = netTransport,
             apkSha1 = sha1,
             apkSha256 = sha256,
+            expectedProductionSha1 = APPROVED_PRODUCTION_SHA1,
+            expectedDebugSha1 = EXPECTED_DEBUG_SHA1,
+            signingCertificateRole = certRole,
+            driveConnected = driveIsConnected,
+            driveAuthStatus = driveStatus,
+            mptConfigured = mptConfigured,
+            mptConnected = lastMptConnected,
+            mptStatus = lastMptStatus,
+            mptDetail = lastMptDetail,
             diagnosticLogs = logsCopy,
             lastDiagnosticsRunMs = lastDiagnosticsRunAtMs
         )
@@ -442,6 +492,14 @@ object FirebaseDiagnostics {
             appendDiagnosticLog("Ollama: $lastOllamaStatus — ${probe.message}")
         }
 
+        // 5. MoneyPrinterTurbo backend real probe
+        val mptClient = MoneyPrinterTurboClient(vault)
+        val mptProbe = mptClient.checkHealth()
+        lastMptConnected = mptProbe.reachable
+        lastMptStatus = mptProbe.status
+        lastMptDetail = mptProbe.message
+        appendDiagnosticLog("MoneyPrinterTurbo: ${mptProbe.status} — ${mptProbe.message}")
+
         return@withContext refresh(appCtx, vault)
     }
 
@@ -474,9 +532,16 @@ object FirebaseDiagnostics {
         "openrouter",
         "groq",
         "deepseek",
+        "qwen",
+        "moonshot",
+        "azure_openai",
         "huggingface",
         "openai_compat",
         "pexels",
+        "pixabay",
+        "moneyprinter_api_key",
+        "aura_cloud_backend_token",
+        "gdrive_oauth_client_id",
         "youtube_oauth_client_id",
         "github_pat_token"
     )

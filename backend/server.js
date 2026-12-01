@@ -52,20 +52,80 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function createRateLimiter({ windowMs = 60_000, maxRequests = 180 } = {}) {
+  const hits = new Map();
+  return (clientKey) => {
+    const now = Date.now();
+    const bucket = hits.get(clientKey) || [];
+    const recent = bucket.filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      hits.set(clientKey, recent);
+      return false;
+    }
+    recent.push(now);
+    hits.set(clientKey, recent);
+    return true;
+  };
+}
+
+async function forwardMoneyPrinter(baseUrl, apiKey, path, { method = 'GET', body = null } = {}) {
+  if (!baseUrl) {
+    return { status: 503, payload: { error: 'MoneyPrinterTurbo backend URL not configured (MONEYPRINTER_URL).' } };
+  }
+  const cleanBase = String(baseUrl).replace(/\/+$/, '');
+  const headers = { 'Accept': 'application/json' };
+  if (apiKey) headers['x-api-key'] = apiKey;
+  if (body !== null) headers['Content-Type'] = 'application/json';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const resp = await fetch(`${cleanBase}${path}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+      signal: controller.signal
+    });
+    const text = await resp.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { raw: text };
+    }
+    return { status: resp.status, payload: parsed };
+  } catch (err) {
+    return {
+      status: 503,
+      payload: { error: `MoneyPrinterTurbo server unreachable: ${err?.message || String(err)}` }
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function createAuraBackendServer({
   stateFilePath,
   agencyStateFilePath,
   skillStateFilePath,
   enterpriseStateFilePath,
-  bearerToken = process.env.AURA_COMPANION_TOKEN || ''
+  bearerToken = process.env.AURA_COMPANION_TOKEN || '',
+  moneyprinterUrl = process.env.MONEYPRINTER_URL || '',
+  moneyprinterApiKey = process.env.MONEYPRINTER_API_KEY || '',
+  rateLimitMax = Number(process.env.RATE_LIMIT_MAX || 180)
 } = {}) {
   const queue = new PersistentJobQueue(stateFilePath);
   const agency = new AgencyRuntimeStore(agencyStateFilePath);
   const skillOs = new SkillOsStore(skillStateFilePath);
   const enterprise = new EnterpriseRuntimeStore(enterpriseStateFilePath);
+  const checkRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: rateLimitMax });
 
   const server = http.createServer(async (req, res) => {
     try {
+      const clientIp = req.socket?.remoteAddress || 'unknown';
+      if (!checkRateLimit(clientIp)) {
+        return sendJson(res, 429, { error: 'Rate limit exceeded. Retry shortly.' });
+      }
+
       if (bearerToken && req.headers.authorization !== `Bearer ${bearerToken}`) {
         return sendJson(res, 401, { error: 'Unauthorized bearer token' });
       }
@@ -74,12 +134,13 @@ export function createAuraBackendServer({
       const pathname = urlObj.pathname;
 
       if (req.method === 'GET' && pathname === '/health') {
-        const [ffmpeg, ollama, playwrightMod, bullmqMod, pgMod] = await Promise.all([
+        const [ffmpeg, ollama, playwrightMod, bullmqMod, pgMod, mptHealth] = await Promise.all([
           probeBinary('ffmpeg', ['-version']),
           probeBinary('ollama', ['--version']),
           probeOptionalModule('playwright'),
           probeOptionalModule('bullmq'),
-          probeOptionalModule('pg')
+          probeOptionalModule('pg'),
+          moneyprinterUrl ? forwardMoneyPrinter(moneyprinterUrl, moneyprinterApiKey, '/ping') : Promise.resolve({ status: 0 })
         ]);
         return sendJson(res, 200, {
           status: queue.isEmergencyStopped() ? 'emergency_stopped' : 'ok',
@@ -91,10 +152,65 @@ export function createAuraBackendServer({
             ffmpeg,
             ollama,
             playwright: playwrightMod,
+            moneyprinterturbo: {
+              configured: Boolean(moneyprinterUrl),
+              reachable: mptHealth.status >= 200 && mptHealth.status < 300
+            },
             redis: { available: Boolean(bullmqMod.available && process.env.REDIS_URL) },
             postgres: { available: Boolean(pgMod.available && process.env.DATABASE_URL) }
           }
         });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/mpt/health') {
+        const ping = await forwardMoneyPrinter(moneyprinterUrl, moneyprinterApiKey, '/ping');
+        return sendJson(res, ping.status >= 200 && ping.status < 300 ? 200 : 503, {
+          configured: Boolean(moneyprinterUrl),
+          reachable: ping.status >= 200 && ping.status < 300,
+          upstreamStatus: ping.status,
+          details: ping.payload
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mpt/scripts') {
+        const body = await readJsonBody(req);
+        const out = await forwardMoneyPrinter(moneyprinterUrl, moneyprinterApiKey, '/api/v1/scripts', {
+          method: 'POST',
+          body
+        });
+        return sendJson(res, out.status, out.payload);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mpt/videos') {
+        if (queue.isEmergencyStopped()) {
+          return sendJson(res, 423, { error: 'EMERGENCY_STOP_ACTIVE' });
+        }
+        const body = await readJsonBody(req);
+        const out = await forwardMoneyPrinter(moneyprinterUrl, moneyprinterApiKey, '/api/v1/videos', {
+          method: 'POST',
+          body
+        });
+        if (out.status >= 200 && out.status < 300) {
+          const taskId = out.payload?.data?.task_id || out.payload?.task_id || '';
+          queue.enqueueJob({
+            type: 'MONEYPRINTER_VIDEO',
+            channelId: body.channelId || 'default',
+            idempotencyKey: taskId ? `mpt_${taskId}` : '',
+            payload: {
+              taskId,
+              videoSubject: body.video_subject || '',
+              videoAspect: body.video_aspect || '9:16',
+              voiceName: body.voice_name || ''
+            }
+          });
+        }
+        return sendJson(res, out.status, out.payload);
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/mpt/tasks/')) {
+        const taskId = encodeURIComponent(pathname.replace('/api/mpt/tasks/', '').trim());
+        const out = await forwardMoneyPrinter(moneyprinterUrl, moneyprinterApiKey, `/api/v1/tasks/${taskId}`);
+        return sendJson(res, out.status, out.payload);
       }
 
       if (req.method === 'GET' && pathname === '/api/jobs') {

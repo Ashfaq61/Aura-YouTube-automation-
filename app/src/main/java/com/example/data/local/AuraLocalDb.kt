@@ -650,13 +650,50 @@ abstract class AuraLocalDb : RoomDatabase() {
                 ),
                 ProviderConfigEntity(
                     providerId = "openai_compat",
-                    displayName = "OpenAI-Compatible Endpoint",
+                    displayName = "OpenAI / Compatible API",
                     category = "TEXT",
                     baseUrl = "https://api.openai.com/v1",
                     defaultModel = "gpt-4o-mini",
+                    availableModelsCsv = "gpt-4o-mini,gpt-4o,o3-mini",
                     requiresApiKey = true,
                     enabled = false,
                     priorityOrder = 7,
+                    estimatedCostPer1kUnits = 0.002
+                ),
+                ProviderConfigEntity(
+                    providerId = "qwen",
+                    displayName = "Alibaba Qwen (DashScope API)",
+                    category = "TEXT",
+                    baseUrl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                    defaultModel = "qwen-plus",
+                    availableModelsCsv = "qwen-plus,qwen-max,qwen-turbo",
+                    requiresApiKey = true,
+                    enabled = false,
+                    priorityOrder = 8,
+                    estimatedCostPer1kUnits = 0.0012
+                ),
+                ProviderConfigEntity(
+                    providerId = "moonshot",
+                    displayName = "Moonshot AI / Kimi API",
+                    category = "TEXT",
+                    baseUrl = "https://api.moonshot.cn/v1",
+                    defaultModel = "moonshot-v1-8k",
+                    availableModelsCsv = "moonshot-v1-8k,moonshot-v1-32k",
+                    requiresApiKey = true,
+                    enabled = false,
+                    priorityOrder = 9,
+                    estimatedCostPer1kUnits = 0.0015
+                ),
+                ProviderConfigEntity(
+                    providerId = "azure_openai",
+                    displayName = "Azure OpenAI Service",
+                    category = "TEXT",
+                    baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/deployments/YOUR_DEPLOYMENT",
+                    defaultModel = "gpt-4o-mini",
+                    availableModelsCsv = "gpt-4o-mini,gpt-4o",
+                    requiresApiKey = true,
+                    enabled = false,
+                    priorityOrder = 10,
                     estimatedCostPer1kUnits = 0.002
                 ),
                 ProviderConfigEntity(
@@ -667,8 +704,21 @@ abstract class AuraLocalDb : RoomDatabase() {
                     defaultModel = "llama3.2",
                     requiresApiKey = false,
                     enabled = false,
-                    priorityOrder = 8,
+                    priorityOrder = 11,
                     estimatedCostPer1kUnits = 0.0
+                ),
+                ProviderConfigEntity(
+                    providerId = "edge_tts",
+                    displayName = "Edge TTS Multilingual Neural Voices (Free via MPT)",
+                    category = "VOICE",
+                    baseUrl = "mpt://edge-tts",
+                    defaultModel = "en-US-AndrewMultilingualNeural",
+                    availableModelsCsv = "en-US-AndrewMultilingualNeural,ur-PK-AsadNeural,ur-PK-UzmaNeural,hi-IN-MadhurNeural,ar-SA-HamedNeural",
+                    requiresApiKey = false,
+                    enabled = true,
+                    priorityOrder = 12,
+                    estimatedCostPer1kUnits = 0.0,
+                    lastStatus = "LOCAL_READY"
                 ),
                 ProviderConfigEntity(
                     providerId = "pexels",
@@ -678,7 +728,30 @@ abstract class AuraLocalDb : RoomDatabase() {
                     defaultModel = "pexels-v1-videos",
                     requiresApiKey = true,
                     enabled = true,
-                    priorityOrder = 9,
+                    priorityOrder = 13,
+                    estimatedCostPer1kUnits = 0.0
+                ),
+                ProviderConfigEntity(
+                    providerId = "pixabay",
+                    displayName = "Pixabay Stock Video & Audio API",
+                    category = "STOCK",
+                    baseUrl = "https://pixabay.com/api",
+                    defaultModel = "pixabay-videos-v1",
+                    requiresApiKey = true,
+                    enabled = true,
+                    priorityOrder = 14,
+                    estimatedCostPer1kUnits = 0.0
+                ),
+                ProviderConfigEntity(
+                    providerId = "moneyprinter_turbo",
+                    displayName = "MoneyPrinterTurbo Docker Video Backend (MIT)",
+                    category = "VIDEO",
+                    baseUrl = "http://10.0.2.2:8080",
+                    defaultModel = "moneyprinter-turbo-fastapi",
+                    availableModelsCsv = "moneyprinter-turbo-fastapi,edge-tts,pexels,pixabay",
+                    requiresApiKey = false,
+                    enabled = true,
+                    priorityOrder = 15,
                     estimatedCostPer1kUnits = 0.0
                 ),
                 ProviderConfigEntity(
@@ -689,7 +762,7 @@ abstract class AuraLocalDb : RoomDatabase() {
                     defaultModel = "youtube-data-v3",
                     requiresApiKey = true,
                     enabled = true,
-                    priorityOrder = 10,
+                    priorityOrder = 16,
                     estimatedCostPer1kUnits = 0.0
                 )
             )

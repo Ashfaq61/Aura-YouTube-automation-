@@ -517,6 +517,94 @@ test('modules 46-57 enterprise backend enforces A2A network, scheduler dedupe, r
   }
 });
 
+test('moneyprinterturbo proxy enforces honest 503 offline, forwards x-api-key, enqueues jobs, and rate-limits bursts', async () => {
+  const http = await import('node:http');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-mpt-'));
+
+  // 1. Offline / unconfigured MPT must return 503 honestly
+  const { server: offlineSrv } = createAuraBackendServer({ stateFilePath: path.join(dir, 'offline-queue.json') });
+  await new Promise((r) => offlineSrv.listen(0, '127.0.0.1', r));
+  try {
+    const baseOff = `http://127.0.0.1:${offlineSrv.address().port}`;
+    const hOff = await fetch(`${baseOff}/api/mpt/health`);
+    assert.equal(hOff.status, 503);
+    const vOff = await fetch(`${baseOff}/api/mpt/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_subject: 'Test topic' })
+    });
+    assert.equal(vOff.status, 503);
+  } finally {
+    offlineSrv.close();
+  }
+
+  // 2. Local upstream mock simulating MoneyPrinterTurbo FastAPI v1
+  let receivedKey = '';
+  const mptUpstream = http.createServer(async (req, res) => {
+    receivedKey = req.headers['x-api-key'] || '';
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/ping') {
+      res.end(JSON.stringify({ message: 'pong' }));
+    } else if (req.url === '/api/v1/scripts') {
+      res.end(JSON.stringify({ status: 200, data: { video_script: 'AI changes video production fast.' } }));
+    } else if (req.url === '/api/v1/videos') {
+      res.end(JSON.stringify({ status: 200, data: { task_id: 'mpt_task_99' } }));
+    } else if (req.url === '/api/v1/tasks/mpt_task_99') {
+      res.end(JSON.stringify({ status: 200, data: { state: 4, progress: 100, videos: ['/tasks/mpt_task_99/final.mp4'] } }));
+    } else {
+      res.end('{}');
+    }
+  });
+  await new Promise((r) => mptUpstream.listen(0, '127.0.0.1', r));
+  const mptPort = mptUpstream.address().port;
+
+  const { server: apiSrv } = createAuraBackendServer({
+    stateFilePath: path.join(dir, 'mpt-queue.json'),
+    moneyprinterUrl: `http://127.0.0.1:${mptPort}`,
+    moneyprinterApiKey: 'mpt-secret-xyz',
+    rateLimitMax: 6
+  });
+  await new Promise((r) => apiSrv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${apiSrv.address().port}`;
+  try {
+    const healthRes = await fetch(`${base}/api/mpt/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal((await healthRes.json()).reachable, true);
+    assert.equal(receivedKey, 'mpt-secret-xyz');
+
+    const scriptRes = await fetch(`${base}/api/mpt/scripts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_subject: 'Solar Tech', video_language: 'en' })
+    });
+    assert.equal(scriptRes.status, 200);
+    assert.ok((await scriptRes.json()).data.video_script.includes('video production'));
+
+    const vidRes = await fetch(`${base}/api/mpt/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_subject: 'Solar Tech', video_aspect: '9:16', voice_name: 'en-US-AndrewMultilingualNeural' })
+    });
+    assert.equal(vidRes.status, 200);
+    assert.equal((await vidRes.json()).data.task_id, 'mpt_task_99');
+
+    const jobsRes = await (await fetch(`${base}/api/jobs`)).json();
+    assert.ok(jobsRes.jobs.some((j) => j.type === 'MONEYPRINTER_VIDEO' && j.payload.taskId === 'mpt_task_99'));
+
+    const taskRes = await fetch(`${base}/api/mpt/tasks/mpt_task_99`);
+    assert.equal(taskRes.status, 200);
+    assert.equal((await taskRes.json()).data.progress, 100);
+
+    // 3. Exceed sliding-window rate limit (rateLimitMax=6 -> 7th request must return 429)
+    await fetch(`${base}/health`);
+    const burst = await fetch(`${base}/health`);
+    assert.equal(burst.status, 429);
+  } finally {
+    apiSrv.close();
+    mptUpstream.close();
+  }
+});
+
 
 
 

@@ -1,4 +1,5 @@
 name: Release Signed Android APK
+
 on:
   push:
     tags: [ 'v*.*.*' ]
@@ -7,6 +8,7 @@ on:
       version_tag:
         required: false
         default: ''
+
 jobs:
   release_apk:
     runs-on: ubuntu-latest
@@ -14,26 +16,79 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - run: |
+
+      - name: Validate Production Signing Secrets
+        run: |
           if [ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ] || [ -z "${{ secrets.KEYSTORE_PASSWORD }}" ] || [ -z "${{ secrets.KEY_PASSWORD }}" ]; then
-            echo "Missing signing secrets"; exit 1;
+            echo "ERROR: Missing production release signing secrets (ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_PASSWORD)."
+            echo "Refusing to generate a replacement production keystore."
+            exit 1
           fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-      - run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "${{ github.workspace }}/release-upload-key.jks"
-      - env:
+
+      - name: Decode & Verify Production Keystore SHA-1
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          APPROVED_PRODUCTION_SHA1: ${{ vars.APPROVED_PRODUCTION_SHA1 || '27:77:F8:0E:12:19:A3:DD:F9:CD:F2:37:6C:05:3D:A4:63:7F:DC:AB' }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > "${{ github.workspace }}/release-upload-key.jks"
+          CERT_SHA1="$(keytool -list -v -keystore "${{ github.workspace }}/release-upload-key.jks" -storepass "$STORE_PASSWORD" -alias upload | grep -iE 'SHA1:' | head -n 1 | sed -E 's/.*SHA1:[[:space:]]*//I' | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
+          echo "Keystore upload alias SHA-1: $CERT_SHA1"
+          echo "Approved production SHA-1:  $APPROVED_PRODUCTION_SHA1"
+          if [ "$CERT_SHA1" != "$APPROVED_PRODUCTION_SHA1" ]; then
+            echo "CRITICAL SECURITY FAILURE: Release keystore SHA-1 does not match approved production certificate!"
+            exit 1
+          fi
+
+      - name: Run Unit & Robolectric Tests
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:testDebugUnitTest
+          else
+            gradle :app:testDebugUnitTest
+          fi
+
+      - name: Build Signed Release APK
+        env:
           KEYSTORE_PATH: ${{ github.workspace }}/release-upload-key.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :app:assembleRelease
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew :app:assembleRelease
+          else
+            gradle :app:assembleRelease
+          fi
+
+      - name: Strict Release APK Certificate Verification
+        env:
+          APPROVED_PRODUCTION_SHA1: ${{ vars.APPROVED_PRODUCTION_SHA1 || '27:77:F8:0E:12:19:A3:DD:F9:CD:F2:37:6C:05:3D:A4:63:7F:DC:AB' }}
+        run: |
+          chmod +x scripts/verify_apk_signature.sh
+          scripts/verify_apk_signature.sh "app/build/outputs/apk/release/*.apk" "$APPROVED_PRODUCTION_SHA1" "true" "release-signing-report.txt"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-ai-release-apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            release-signing-report.txt
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.version_tag || github.ref_name }}
-          files: app/build/outputs/apk/release/*.apk
+          files: |
+            app/build/outputs/apk/release/*.apk
+            release-signing-report.txt
           generate_release_notes: true

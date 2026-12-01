@@ -149,7 +149,8 @@ class ModelProviderClient(
                 }
                 "gemini_direct" -> callGeminiDirect(provider, effectivePrompt, forceJson = jsonSchema != null)
                 "ollama_local" -> callOllama(provider, effectivePrompt)
-                "openrouter", "deepseek", "groq", "openai_compat" -> callOpenAiCompatible(provider, effectivePrompt)
+                "openrouter", "deepseek", "groq", "openai_compat", "qwen", "moonshot", "azure_openai" ->
+                    callOpenAiCompatible(provider, effectivePrompt)
                 else -> continue
             }
             if (result.isSuccess) {
@@ -370,7 +371,12 @@ class ModelProviderClient(
                 providerDao.updateHealth(provider.providerId, "ERROR", 0L, it.localizedMessage ?: "Blocked HTTP URL", provider.availableModelsCsv, System.currentTimeMillis())
                 return@withContext Result.failure(it)
             }
-        val endpoint = "$safeBase/chat/completions"
+        val isAzure = provider.providerId == "azure_openai" || safeBase.contains("openai.azure.com", ignoreCase = true)
+        val endpoint = if (isAzure && !safeBase.contains("chat/completions")) {
+            "$safeBase/chat/completions?api-version=2024-06-01"
+        } else {
+            "$safeBase/chat/completions"
+        }
         val bodyJson = JSONObject().apply {
             put("model", provider.defaultModel)
             put("messages", JSONArray().apply {
@@ -383,9 +389,13 @@ class ModelProviderClient(
         }
         val request = Request.Builder()
             .url(endpoint)
-            .addHeader("Authorization", "Bearer $apiKey")
             .addHeader("Content-Type", "application/json")
             .apply {
+                if (isAzure) {
+                    addHeader("api-key", apiKey)
+                } else {
+                    addHeader("Authorization", "Bearer $apiKey")
+                }
                 if (provider.providerId == "openrouter") {
                     addHeader("HTTP-Referer", "https://aura-ai.studio")
                     addHeader("X-Title", "AURA AI YouTube Company")
@@ -681,6 +691,10 @@ class ModelProviderClient(
             "android_tts_local" -> {
                 ProviderCheckResult(provider.providerId, "LOCAL_READY", 5L, listOf("android-tts-en-ur-hi", "mediacodec-h264-mp4"), "On-device TTS + MediaCodec hardware encoder ready")
             }
+            "edge_tts" -> {
+                val voices = MoneyPrinterTurboClient.VOICE_PRESETS.map { it.first }
+                ProviderCheckResult(provider.providerId, "LOCAL_READY", 5L, voices, "Edge TTS neural voices ready (${voices.size} presets) via MoneyPrinterTurbo")
+            }
             "ollama_local" -> {
                 val safeBase = AuraNetworkSecurity.validateEndpointUrl(provider.baseUrl, allowLocalHttp = true)
                     .getOrElse {
@@ -783,6 +797,37 @@ class ModelProviderClient(
                     }
                 )
             }
+            "pixabay" -> {
+                val apiKey = vault.getSecret(provider.providerId)
+                if (apiKey.isNullOrBlank()) {
+                    return@withContext ProviderCheckResult(provider.providerId, "UNCHECKED", 0L, emptyList(), "Add Pixabay API key for stock video & music search")
+                }
+                val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+                val req = Request.Builder().url("https://pixabay.com/api/videos/?key=$encodedKey&q=technology&per_page=3").get().build()
+                executeHttpWithRetry(req, maxAttempts = 2).fold(
+                    onSuccess = { (code, _) ->
+                        val latency = System.currentTimeMillis() - start
+                        val ok = code in 200..299
+                        val status = if (ok) "CONNECTED" else "ERROR"
+                        providerDao.updateHealth(provider.providerId, status, latency, if (ok) "" else "HTTP $code", "pixabay-videos-v1", System.currentTimeMillis())
+                        ProviderCheckResult(provider.providerId, status, latency, listOf("pixabay-videos-v1"), if (ok) "Pixabay API connected" else "HTTP $code")
+                    },
+                    onFailure = { err ->
+                        ProviderCheckResult(provider.providerId, "ERROR", System.currentTimeMillis() - start, emptyList(), err.localizedMessage ?: "Failed")
+                    }
+                )
+            }
+            "moneyprinter_turbo" -> {
+                val mpt = MoneyPrinterTurboClient(vault, http)
+                val targetUrl = provider.baseUrl.trim().ifBlank { mpt.getServerUrl() }
+                if (targetUrl.isNotBlank()) {
+                    vault.putSecret(MoneyPrinterTurboClient.SLOT_MPT_URL, targetUrl.trimEnd('/'))
+                }
+                val health = mpt.checkHealth()
+                val status = if (health.reachable) "CONNECTED" else "ERROR"
+                providerDao.updateHealth(provider.providerId, status, health.latencyMs, if (health.reachable) "" else health.message, "moneyprinter-turbo-fastapi,edge-tts,pexels,pixabay", System.currentTimeMillis())
+                ProviderCheckResult(provider.providerId, status, health.latencyMs, listOf("moneyprinter-turbo-fastapi", "edge-tts"), health.message)
+            }
             "youtube_oauth" -> {
                 val hasToken = vault.hasSecret("youtube_access_token")
                 val hasKey = vault.hasSecret("youtube_data_api_key")
@@ -869,6 +914,48 @@ class ModelProviderClient(
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun searchPixabayStockVideos(query: String, perPage: Int = 5): Result<List<StockMediaItem>> = withContext(Dispatchers.IO) {
+        val apiKey = vault.getSecret("pixabay")
+            ?: return@withContext Result.failure(IllegalStateException("Pixabay API key is not configured in API Key Center."))
+        val encodedQuery = java.net.URLEncoder.encode(query.ifBlank { "technology" }, "UTF-8")
+        val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+        val req = Request.Builder()
+            .url("https://pixabay.com/api/videos/?key=$encodedKey&q=$encodedQuery&per_page=$perPage")
+            .get()
+            .build()
+        try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure(IllegalStateException("Pixabay HTTP ${resp.code}"))
+                val raw = resp.body?.string().orEmpty()
+                val hits = JSONObject(raw).optJSONArray("hits") ?: JSONArray()
+                val items = (0 until hits.length()).map { idx ->
+                    val v = hits.getJSONObject(idx)
+                    val videosObj = v.optJSONObject("videos")
+                    val medium = videosObj?.optJSONObject("medium") ?: videosObj?.optJSONObject("small")
+                    StockMediaItem(
+                        id = v.optInt("id").toString(),
+                        url = medium?.optString("url").orEmpty(),
+                        previewImageUrl = v.optString("userImageURL"),
+                        width = medium?.optInt("width") ?: 0,
+                        height = medium?.optInt("height") ?: 0,
+                        durationSec = v.optInt("duration"),
+                        author = v.optString("user").ifBlank { "Pixabay" }
+                    )
+                }
+                Result.success(items)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun searchStockVideos(source: String, query: String, perPage: Int = 5): Result<List<StockMediaItem>> {
+        return when (source.lowercase()) {
+            "pixabay" -> searchPixabayStockVideos(query, perPage)
+            else -> searchPexelsStockVideos(query, perPage)
         }
     }
 

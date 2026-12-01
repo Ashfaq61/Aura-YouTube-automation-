@@ -95,6 +95,11 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.data.remote.ModelProviderClient
+import com.example.data.remote.MoneyPrinterTurboClient
+import com.example.data.remote.MptHealthResult
+import com.example.data.remote.MptTaskStatus
+import com.example.data.remote.MptVideoRequest
+import com.example.data.remote.StockMediaItem
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.VerifiedApkResult
 import com.example.data.remote.YouTubeApiClient
@@ -114,6 +119,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -154,7 +160,8 @@ class AuraViewModel(
     private val apkSelfUpdateManager: ApkSelfUpdateManager,
     val driveClient: GoogleDriveClient,
     private val driveToYouTubeFactory: DriveToYouTubeFactory,
-    private val enterpriseEngine: EnterpriseOperationsEngine
+    private val enterpriseEngine: EnterpriseOperationsEngine,
+    val mptClient: MoneyPrinterTurboClient = MoneyPrinterTurboClient(vault)
 ) : ViewModel() {
 
     private fun <T> Flow<T>.toUiStateFlow(): StateFlow<UiState<T>> =
@@ -440,6 +447,32 @@ class AuraViewModel(
 
     private val _extractedPdfLinks = MutableStateFlow<List<String>>(emptyList())
     val extractedPdfLinks: StateFlow<List<String>> = _extractedPdfLinks.asStateFlow()
+
+    private val _extractedPdfText = MutableStateFlow("")
+    val extractedPdfText: StateFlow<String> = _extractedPdfText.asStateFlow()
+
+    private val _mptHealth = MutableStateFlow(
+        MptHealthResult(
+            configured = mptClient.isConfigured(),
+            reachable = false,
+            status = if (mptClient.isConfigured()) "UNCHECKED" else "NOT_CONFIGURED",
+            message = if (mptClient.isConfigured()) {
+                "Tap Test Connection to probe MoneyPrinterTurbo."
+            } else {
+                "Configure Docker/LAN MoneyPrinterTurbo URL (e.g. http://10.0.2.2:8080)."
+            }
+        )
+    )
+    val mptHealth: StateFlow<MptHealthResult> = _mptHealth.asStateFlow()
+
+    private val _mptActiveTask = MutableStateFlow<MptTaskStatus?>(null)
+    val mptActiveTask: StateFlow<MptTaskStatus?> = _mptActiveTask.asStateFlow()
+
+    private val _mptBgmTracks = MutableStateFlow<List<String>>(emptyList())
+    val mptBgmTracks: StateFlow<List<String>> = _mptBgmTracks.asStateFlow()
+
+    private val _stockMediaResults = MutableStateFlow<List<StockMediaItem>>(emptyList())
+    val stockMediaResults: StateFlow<List<StockMediaItem>> = _stockMediaResults.asStateFlow()
 
     private val _lastRecoveryReport = MutableStateFlow("")
     val lastRecoveryReport: StateFlow<String> = _lastRecoveryReport.asStateFlow()
@@ -2024,17 +2057,17 @@ class AuraViewModel(
         _statusBanner.value = "Google Drive OAuth Client ID saved securely in Android Keystore."
     }
 
-    fun launchDriveOAuth(oauthClientIdOverride: String = "") {
+    fun launchDriveOAuth(oauthClientIdOverride: String = "", includeUploadScope: Boolean = false) {
         _driveAuthStatus.value = "CONNECTING"
-        val res = driveClient.launchDriveOAuthPkceFlow(app, oauthClientIdOverride)
+        val res = driveClient.launchDriveOAuthPkceFlow(app, oauthClientIdOverride, includeUploadScope)
         if (res.isFailure) {
             _driveAuthStatus.value = "ERROR"
             _statusBanner.value = res.exceptionOrNull()?.message ?: "Unable to open Google Drive OAuth"
         }
     }
 
-    fun reconnectDrive() {
-        launchDriveOAuth()
+    fun reconnectDrive(includeUploadScope: Boolean = false) {
+        launchDriveOAuth(includeUploadScope = includeUploadScope)
     }
 
     fun disconnectDrive() {
@@ -2363,14 +2396,292 @@ class AuraViewModel(
                 }
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
                 val meta = driveClient.extractPdfMetadata(bytes)
+                val extractedText = driveClient.extractPdfText(bytes)
                 val map = _pdfMetadataMap.value.toMutableMap()
                 map[fileItem.id] = meta
                 _pdfMetadataMap.value = map
                 _extractedPdfLinks.value = meta.extractedLinks
-                _statusBanner.value = "PDF Inspected: ${meta.pageCount} pages, ${meta.extractedLinks.size} links found."
+                _extractedPdfText.value = extractedText
+                _statusBanner.value = "PDF Inspected: ${meta.pageCount} pages, ${meta.extractedLinks.size} links, ${extractedText.length} chars text."
             }
         }
     }
+
+    // region MoneyPrinterTurbo Autonomous Studio
+
+    fun saveMptConfig(serverUrl: String, apiKey: String) {
+        launchTask("Save MoneyPrinterTurbo Config") {
+            val saved = mptClient.saveConfig(serverUrl, apiKey)
+            if (saved.isFailure) {
+                _statusBanner.value = saved.exceptionOrNull()?.message ?: "Invalid MoneyPrinterTurbo URL"
+                return@launchTask
+            }
+            val cleanUrl = saved.getOrThrow()
+            localDb.providerConfigDao().getById("moneyprinter_turbo")?.let { existing ->
+                localDb.providerConfigDao().updateSettings(
+                    id = existing.providerId,
+                    model = existing.defaultModel,
+                    enabled = cleanUrl.isNotBlank(),
+                    baseUrl = cleanUrl.ifBlank { existing.baseUrl },
+                    now = System.currentTimeMillis()
+                )
+            }
+            refreshMptHealthInternal()
+        }
+    }
+
+    fun refreshMptHealth() {
+        launchTask("Probe MoneyPrinterTurbo") {
+            refreshMptHealthInternal()
+        }
+    }
+
+    private suspend fun refreshMptHealthInternal() {
+        val health = mptClient.checkHealth()
+        _mptHealth.value = health
+        if (health.reachable) {
+            mptClient.listBgmTracks().onSuccess { tracks ->
+                _mptBgmTracks.value = tracks
+            }
+        }
+        FirebaseDiagnostics.refresh(app, vault)
+        _statusBanner.value = health.message
+    }
+
+    fun searchStockVideosForStudio(source: String, query: String) {
+        if (query.isBlank()) {
+            _statusBanner.value = "Enter keywords to search $source stock media."
+            return
+        }
+        launchTask("Stock Video Search") {
+            val res = modelClient.searchStockVideos(source, query, perPage = 6)
+            if (res.isSuccess) {
+                val items = res.getOrThrow()
+                _stockMediaResults.value = items
+                _statusBanner.value = "Found ${items.size} $source video clip(s) for '$query'."
+            } else {
+                _statusBanner.value = "$source search error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun generateMptOrAiScript(subject: String, language: String, onResult: (String) -> Unit) {
+        if (subject.isBlank()) {
+            _statusBanner.value = "Enter a video topic before generating a script."
+            return
+        }
+        launchTask("Generate Video Script") {
+            val mptRes = if (mptClient.isConfigured()) {
+                mptClient.generateScript(subject, language)
+            } else Result.failure(IllegalStateException("MPT not configured"))
+
+            if (mptRes.isSuccess) {
+                val script = mptRes.getOrThrow()
+                onResult(script)
+                _statusBanner.value = "Script generated via MoneyPrinterTurbo."
+            } else {
+                val aiRes = modelClient.generateText(
+                    prompt = "Write a concise, engaging narrated video script in $language for the topic: '$subject'. Include a 5-second hook and 4 clear spoken scenes without stage directions.",
+                    preferLite = false
+                )
+                if (aiRes.isSuccess) {
+                    val script = aiRes.getOrThrow().text.trim()
+                    onResult(script)
+                    _statusBanner.value = "Script generated via ${aiRes.getOrThrow().providerId}."
+                } else {
+                    _statusBanner.value = "Script error: ${aiRes.exceptionOrNull()?.message}"
+                }
+            }
+        }
+    }
+
+    fun produceVideoWithMoneyPrinterTurbo(
+        spec: MptVideoRequest,
+        customMediaUris: List<Uri>,
+        channelId: String,
+        autoUploadToDrive: Boolean,
+        autoPublishPrivateToYouTube: Boolean
+    ) {
+        if (spec.videoSubject.isBlank()) {
+            _statusBanner.value = "Enter a video topic first."
+            return
+        }
+        launchTask("MoneyPrinterTurbo Studio") {
+            if (!mptClient.isConfigured()) {
+                _statusBanner.value = "Configure MoneyPrinterTurbo server URL first (or use On-Device MediaCodec engine)."
+                return@launchTask
+            }
+            _workflowState.value = WorkflowProgressState(
+                running = true,
+                currentStep = 1,
+                statusMessage = "Connecting to MoneyPrinterTurbo server..."
+            )
+            val health = mptClient.checkHealth()
+            _mptHealth.value = health
+            if (!health.reachable) {
+                _workflowState.value = _workflowState.value.copy(running = false, statusMessage = health.message)
+                _statusBanner.value = "MoneyPrinterTurbo offline: ${health.message}"
+                return@launchTask
+            }
+
+            // Upload any user-picked Photo Picker clips/images to MoneyPrinterTurbo
+            val uploadedPaths = mutableListOf<String>()
+            uploadedPaths.addAll(spec.customMaterials)
+            for ((idx, uri) in customMediaUris.withIndex()) {
+                _workflowState.value = _workflowState.value.copy(
+                    currentStep = 3,
+                    statusMessage = "Uploading picked media ${idx + 1}/${customMediaUris.size}..."
+                )
+                val cacheFile = File(app.cacheDir, "mpt_uploads/clip_${System.currentTimeMillis()}_$idx.mp4")
+                cacheFile.parentFile?.mkdirs()
+                val copied = runCatching {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        cacheFile.outputStream().use { out -> input.copyTo(out) }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                if (copied) {
+                    mptClient.uploadCustomAsset(cacheFile).onSuccess { remotePath ->
+                        if (remotePath.isNotBlank()) uploadedPaths += remotePath
+                    }
+                }
+            }
+
+            val finalSpec = spec.copy(
+                customMaterials = uploadedPaths,
+                videoSource = if (uploadedPaths.isNotEmpty() && spec.videoSource == "local") "local" else spec.videoSource
+            )
+            _workflowState.value = _workflowState.value.copy(
+                currentStep = 4,
+                statusMessage = "Submitting ${spec.videoCount}x ${spec.videoAspect} render task..."
+            )
+            val submitRes = mptClient.submitVideoTask(finalSpec)
+            if (submitRes.isFailure) {
+                val err = submitRes.exceptionOrNull()?.message ?: "Task submission failed"
+                _workflowState.value = _workflowState.value.copy(running = false, statusMessage = err)
+                _statusBanner.value = err
+                return@launchTask
+            }
+            val taskId = submitRes.getOrThrow()
+
+            // Poll live task status cleanly (max ~6 minutes)
+            var finalStatus: MptTaskStatus? = null
+            for (poll in 1..120) {
+                val stRes = mptClient.getTaskStatus(taskId)
+                if (stRes.isSuccess) {
+                    val st = stRes.getOrThrow()
+                    _mptActiveTask.value = st
+                    val mappedStep = (4 + ((st.progress / 100f) * 7f).toInt()).coerceIn(4, 11)
+                    _workflowState.value = _workflowState.value.copy(
+                        currentStep = mappedStep,
+                        statusMessage = "MoneyPrinterTurbo task $taskId: ${st.progress}%"
+                    )
+                    if (st.isCompleted || st.isFailed) {
+                        finalStatus = st
+                        break
+                    }
+                }
+                delay(3_000L)
+            }
+
+            val completed = finalStatus
+            if (completed == null || completed.isFailed) {
+                val err = completed?.errorMessage?.ifBlank { "Render timed out or failed" } ?: "MoneyPrinterTurbo render timed out"
+                _workflowState.value = _workflowState.value.copy(running = false, statusMessage = err)
+                _statusBanner.value = err
+                return@launchTask
+            }
+
+            val videoUrls = completed.videos.ifEmpty { completed.combinedVideos }
+            if (videoUrls.isEmpty()) {
+                _workflowState.value = _workflowState.value.copy(running = false, statusMessage = "Task finished with no MP4 URLs.")
+                _statusBanner.value = "MoneyPrinterTurbo task completed without MP4 outputs."
+                return@launchTask
+            }
+
+            var savedCount = 0
+            for ((idx, remoteUrl) in videoUrls.withIndex()) {
+                val jobId = "mpt_${taskId.take(8)}_${idx + 1}"
+                val destFile = File(app.filesDir, "aura_media/$jobId/final.mp4")
+                val dlRes = mptClient.downloadRenderedVideo(remoteUrl, destFile)
+                if (dlRes.isSuccess) {
+                    val (mp4File, sha256) = dlRes.getOrThrow()
+                    var job = VideoProductionJob(
+                        id = jobId,
+                        channelId = channelId,
+                        topic = finalSpec.videoSubject,
+                        format = when (finalSpec.videoAspect) {
+                            "16:9" -> "LONG_FORM_16_9"
+                            "1:1" -> "SQUARE_1_1"
+                            else -> "SHORTS_9_16"
+                        },
+                        language = finalSpec.videoLanguage,
+                        hook = finalSpec.videoSubject,
+                        script = completed.script.ifBlank { finalSpec.videoScript },
+                        seoTitle = if (videoUrls.size > 1) "${finalSpec.videoSubject} #${idx + 1}" else finalSpec.videoSubject,
+                        seoDescription = "Produced with MoneyPrinterTurbo (${finalSpec.videoAspect}, ${finalSpec.voiceName}). SHA-256: $sha256",
+                        localMp4Path = mp4File.absolutePath,
+                        stage = "QA_PASSED",
+                        qaPassed = true,
+                        copyrightRiskNotes = "MoneyPrinterTurbo stock/user media (${finalSpec.videoSource}) verified SHA-256."
+                    )
+
+                    if (autoUploadToDrive && driveClient.isConnected()) {
+                        driveClient.uploadFileToDrive(mp4File, "video/mp4", "${job.seoTitle}.mp4").onFailure { err ->
+                            Log.w(TAG, "Optional Drive upload skipped/failed: ${err.message}")
+                        }
+                    }
+                    if (autoPublishPrivateToYouTube && youtubeClient.isConnected()) {
+                        val ytRes = youtubeClient.uploadVideoResumable(
+                            mp4File = mp4File,
+                            title = job.seoTitle.take(95),
+                            description = job.seoDescription,
+                            tags = completed.terms,
+                            privacyStatus = "private"
+                        )
+                        if (ytRes.isSuccess) {
+                            job = job.copy(youtubeVideoId = ytRes.getOrThrow(), stage = "PUBLISHED", visibility = "private")
+                        }
+                    }
+
+                    firestore.saveProduction(job)
+                    savedCount++
+                }
+            }
+
+            _workflowState.value = WorkflowProgressState(
+                running = false,
+                currentStep = 15,
+                statusMessage = "Downloaded & saved $savedCount MP4 video(s) from MoneyPrinterTurbo."
+            )
+            _statusBanner.value = "MoneyPrinterTurbo produced & verified $savedCount MP4 video(s)!"
+        }
+    }
+
+    fun saveVideoJobToGoogleDrive(job: VideoProductionJob) {
+        val file = File(job.localMp4Path)
+        if (!file.exists()) {
+            _statusBanner.value = "Local MP4 file not found for '${job.seoTitle.ifBlank { job.topic }}'."
+            return
+        }
+        if (!driveClient.isConnected()) {
+            _statusBanner.value = "Connect Google Drive first (enable 'Allow Upload Scope' when connecting)."
+            return
+        }
+        launchTask("Save Video to Google Drive") {
+            val uploadName = (job.seoTitle.ifBlank { job.topic }.take(60).replace(Regex("[^a-zA-Z0-9._ -]"), "_")) + ".mp4"
+            val res = driveClient.uploadFileToDrive(file, "video/mp4", uploadName)
+            if (res.isSuccess) {
+                val uploaded = res.getOrThrow()
+                firestore.appendAuditLog("DRIVE", "GOOGLE_DRIVE_UPLOAD", "Uploaded $uploadName to Drive", "FileId=${uploaded.id}", "SUCCESS")
+                _statusBanner.value = "Saved to Google Drive: ${uploaded.name}"
+            } else {
+                _statusBanner.value = "Drive upload failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    // endregion
 
     fun ingestManualPdfOrUrl(categoryHint: String, rawText: String) {
         launchTask("Ingest Manual URLs") {

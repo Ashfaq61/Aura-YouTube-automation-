@@ -10,8 +10,12 @@ import com.example.core.CryptoVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -141,9 +145,12 @@ data class PdfMetadata(
  * 5. On-device PDF link & metadata extractor.
  * 6. Folder monitoring and duplicate prevention.
  */
-class GoogleDriveClient(private val vault: CryptoVault) {
+class GoogleDriveClient(
+    private val vault: CryptoVault,
+    customHttpClient: OkHttpClient? = null
+) {
 
-    private val http = OkHttpClient.Builder()
+    private val http = customHttpClient ?: OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
@@ -187,7 +194,11 @@ class GoogleDriveClient(private val vault: CryptoVault) {
     // OAuth 2.0 PKCE Flow
     // ------------------------------------------------------------------------
 
-    fun launchDriveOAuthPkceFlow(context: Context, oauthClientIdOverride: String = ""): Result<Unit> {
+    fun launchDriveOAuthPkceFlow(
+        context: Context,
+        oauthClientIdOverride: String = "",
+        includeUploadScope: Boolean = false
+    ): Result<Unit> {
         val clientId = oauthClientIdOverride.trim()
             .ifBlank { getOAuthClientId() }
         if (clientId.isBlank()) {
@@ -202,12 +213,18 @@ class GoogleDriveClient(private val vault: CryptoVault) {
         vault.putSecret(KEY_PKCE_VERIFIER, codeVerifier)
         vault.putSecret(KEY_OAUTH_CLIENT_ID, clientId)
 
+        val scopes = if (includeUploadScope) {
+            "$SCOPE_DRIVE_READONLY $SCOPE_DRIVE_FILE"
+        } else {
+            SCOPE_DRIVE_READONLY
+        }
+
         val authUri = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth")
             .buildUpon()
             .appendQueryParameter("client_id", clientId)
             .appendQueryParameter("redirect_uri", YouTubeApiClient.REDIRECT_URI)
             .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("scope", "https://www.googleapis.com/auth/drive.readonly")
+            .appendQueryParameter("scope", scopes)
             .appendQueryParameter("code_challenge", codeChallenge)
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("access_type", "offline")
@@ -778,6 +795,104 @@ class GoogleDriveClient(private val vault: CryptoVault) {
         return links.map { url -> normalizeDriveUrl(url) }.distinct()
     }
 
+    suspend fun uploadFileToDrive(
+        file: File,
+        mimeType: String = "video/mp4",
+        title: String = file.name,
+        parentFolderId: String? = null
+    ): Result<DriveFileItem> = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() == 0L) {
+            return@withContext Result.failure(IllegalArgumentException("File to upload is missing or empty"))
+        }
+        val token = ensureValidAccessToken().getOrElse { return@withContext Result.failure(it) }
+        val metaJson = JSONObject().apply {
+            put("name", title)
+            if (!parentFolderId.isNullOrBlank() && parentFolderId != "root") {
+                put("parents", JSONArray().put(parentFolderId))
+            }
+        }
+        val body = MultipartBody.Builder()
+            .setType("multipart/related".toMediaType())
+            .addPart(metaJson.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .addPart(file.asRequestBody(mimeType.toMediaType()))
+            .build()
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,md5Checksum,modifiedTime,webViewLink")
+            .addHeader("Authorization", "Bearer $token")
+            .post(body)
+            .build()
+        try {
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val hint = if (resp.code == 403) " Enable Drive Upload Scope (drive.file) by reconnecting Drive with Upload permission." else ""
+                    return@withContext Result.failure(IllegalStateException("Drive upload HTTP ${resp.code}: $raw$hint"))
+                }
+                val o = JSONObject(raw)
+                Result.success(
+                    DriveFileItem(
+                        id = o.optString("id"),
+                        name = o.optString("name", title),
+                        mimeType = o.optString("mimeType", mimeType),
+                        sizeBytes = o.optString("size", file.length().toString()).toLongOrNull() ?: file.length(),
+                        md5Checksum = o.optString("md5Checksum"),
+                        modifiedTime = o.optString("modifiedTime"),
+                        webViewLink = o.optString("webViewLink")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun extractPdfText(pdfBytes: ByteArray): String {
+        if (pdfBytes.isEmpty()) return ""
+        val combined = StringBuilder()
+        val rawLatin = String(pdfBytes, Charsets.ISO_8859_1)
+        combined.append(rawLatin).append('\n')
+        var searchFrom = 0
+        while (searchFrom < rawLatin.length) {
+            val streamTagIdx = rawLatin.indexOf("stream", searchFrom)
+            if (streamTagIdx < 0) break
+            var dataStart = streamTagIdx + "stream".length
+            if (dataStart < rawLatin.length && rawLatin[dataStart] == '\r') dataStart++
+            if (dataStart < rawLatin.length && rawLatin[dataStart] == '\n') dataStart++
+            val endStreamIdx = rawLatin.indexOf("endstream", dataStart)
+            if (endStreamIdx <= dataStart) break
+            val slice = pdfBytes.copyOfRange(dataStart, endStreamIdx)
+            runCatching {
+                InflaterInputStream(ByteArrayInputStream(slice)).use { inf ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(2048)
+                    var total = 0
+                    while (total < 1_000_000) {
+                        val n = inf.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                    combined.append(String(out.toByteArray(), Charsets.ISO_8859_1)).append('\n')
+                }
+            }
+            searchFrom = endStreamIdx + "endstream".length
+        }
+
+        val tokens = mutableListOf<String>()
+        val textParenRegex = Regex("""\(([^()\r\n]{2,300})\)\s*(?:Tj|'|")""")
+        textParenRegex.findAll(combined.toString()).forEach { m ->
+            val cleaned = m.groupValues[1]
+                .replace("\\(", "(")
+                .replace("\\)", ")")
+                .replace("\\n", " ")
+                .trim()
+            if (cleaned.any { it.isLetterOrDigit() }) {
+                tokens += cleaned
+            }
+        }
+        return tokens.distinct().joinToString(" ").take(8000)
+    }
+
     fun extractPdfMetadata(pdfBytes: ByteArray): PdfMetadata {
         val links = extractLinksFromPdfBytes(pdfBytes)
         val rawLatin = String(pdfBytes, Charsets.ISO_8859_1)
@@ -832,6 +947,8 @@ class GoogleDriveClient(private val vault: CryptoVault) {
 
     companion object {
         const val OAUTH_STATE = "aura_drive_oauth"
+        const val SCOPE_DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+        const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
         const val STATUS_EXPIRED = "AUTH_EXPIRED"
         const val KEY_ACCESS_TOKEN = "gdrive_access_token"
         const val KEY_REFRESH_TOKEN = "gdrive_refresh_token"

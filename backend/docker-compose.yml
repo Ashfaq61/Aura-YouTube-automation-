@@ -23,6 +23,35 @@ services:
       timeout: 5s
       retries: 5
 
+  # Official harry0703/MoneyPrinterTurbo FastAPI + FFmpeg + EdgeTTS service (MIT License)
+  # Clone https://github.com/harry0703/MoneyPrinterTurbo into ./moneyprinterturbo/upstream
+  # or set MONEYPRINTER_IMAGE to a prebuilt registry image.
+  moneyprinterturbo:
+    image: ${MONEYPRINTER_IMAGE:-ghcr.io/harry0703/moneyprinterturbo:latest}
+    ports:
+      - "8080:8080"
+    environment:
+      LISTEN_HOST: "0.0.0.0"
+      LISTEN_PORT: "8080"
+      # Configure API keys securely via environment or mounted config.toml (never commit secrets)
+      PEXELS_API_KEYS: ${PEXELS_API_KEY:-}
+      PIXABAY_API_KEYS: ${PIXABAY_API_KEY:-}
+      LLM_PROVIDER: ${MPT_LLM_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - aura_mpt_storage:/MoneyPrinterTurbo/storage
+      - ./moneyprinterturbo/config.example.toml:/MoneyPrinterTurbo/config.toml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/ping || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   aura_api:
     build: .
     ports:
@@ -32,6 +61,8 @@ services:
       DATABASE_URL: postgres://aura:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/aura_empire
       REDIS_URL: redis://redis:6379
       AURA_COMPANION_TOKEN: ${AURA_COMPANION_TOKEN:-}
+      MONEYPRINTER_URL: ${MONEYPRINTER_URL:-http://moneyprinterturbo:8080}
+      MONEYPRINTER_API_KEY: ${MONEYPRINTER_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,6 +78,8 @@ services:
       DATABASE_URL: postgres://aura:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/aura_empire
       REDIS_URL: redis://redis:6379
       WORKER_POLL_MS: 5000
+      MONEYPRINTER_URL: ${MONEYPRINTER_URL:-http://moneyprinterturbo:8080}
+      MONEYPRINTER_API_KEY: ${MONEYPRINTER_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,3 +92,4 @@ volumes:
   aura_pg_data:
   aura_redis_data:
   aura_worker_state:
+  aura_mpt_storage:

@@ -1,0 +1,46 @@
+# MoneyPrinterTurbo config template (MIT License — https://github.com/harry0703/MoneyPrinterTurbo)
+# Replace placeholder values via environment variables or a local non-committed config.toml.
+
+[app]
+video_source = "pexels"
+hide_config = false
+# Set via MONEYPRINTER_API_KEY when exposing externally
+api_key = ""
+
+# LLM provider selection: gemini | openai | deepseek | qwen | ollama | moonshot | azure
+llm_provider = "gemini"
+
+# API keys (supply via environment variables or local secure config — never commit real keys)
+pexels_api_keys = []
+pixabay_api_keys = []
+
+gemini_api_key = ""
+gemini_model_name = "gemini-2.5-flash"
+
+openai_api_key = ""
+openai_base_url = "https://api.openai.com/v1"
+openai_model_name = "gpt-4o-mini"
+
+deepseek_api_key = ""
+deepseek_base_url = "https://api.deepseek.com"
+deepseek_model_name = "deepseek-chat"
+
+qwen_api_key = ""
+qwen_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+qwen_model_name = "qwen-plus"
+
+moonshot_api_key = ""
+moonshot_base_url = "https://api.moonshot.cn/v1"
+moonshot_model_name = "moonshot-v1-8k"
+
+ollama_base_url = "http://host.docker.internal:11434"
+ollama_model_name = "qwen2.5:7b"
+
+[azure]
+speech_key = ""
+speech_region = ""
+
+[tts]
+# Microsoft Edge TTS requires no API key
+provider = "edge"
+default_voice = "en-US-AndrewMultilingualNeural"

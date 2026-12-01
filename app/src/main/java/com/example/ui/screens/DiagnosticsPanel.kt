@@ -120,19 +120,49 @@ fun LiveInfrastructureDiagnosticsPanel(
             extra = "Android SDK ${Build.VERSION.SDK_INT} (${Build.MODEL}) • MediaCodec H.264+AAC"
         )
 
+        DiagnosticServiceRowCard(
+            title = "7. Google Drive OAuth & Pipeline",
+            status = diag.driveAuthStatus,
+            positive = diag.driveConnected,
+            detail = if (diag.driveConnected) "Google Drive OAuth session active (Browse, PDF extract, SHA-256 download & upload)." else "Google Drive disconnected. Connect in Drive Reels Studio.",
+            lastSuccessMs = 0L,
+            extra = "Least-privilege scopes: drive.readonly (opt-in drive.file for uploads)"
+        )
+
+        DiagnosticServiceRowCard(
+            title = "8. MoneyPrinterTurbo Autonomous Video Server",
+            status = diag.mptStatus,
+            positive = diag.mptConnected,
+            detail = diag.mptDetail,
+            lastSuccessMs = 0L,
+            extra = if (diag.mptConfigured) "Server URL saved in encrypted Keystore" else "Configure Docker/LAN URL in Video Factory -> MoneyPrinterTurbo"
+        )
+
         StudioCard {
-            Text("APK Signing & OAuth Troubleshooting", style = MaterialTheme.typography.titleMedium)
-            if (diag.apkSha1.isNotBlank()) {
-                Text("APK SHA-1: ${diag.apkSha1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("APK Signing & OAuth Troubleshooting", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                StatusPill(
+                    label = diag.signingCertificateRole,
+                    color = when (diag.signingCertificateRole) {
+                        "PRODUCTION_VERIFIED" -> MaterialTheme.colorScheme.tertiary
+                        "DEBUG_CERT" -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.error
+                    }
+                )
             }
+            if (diag.apkSha1.isNotBlank()) {
+                Text("Runtime APK SHA-1: ${diag.apkSha1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Text("Approved Release SHA-1: ${diag.expectedProductionSha1}", style = MaterialTheme.typography.labelSmall)
+            Text("Expected Debug SHA-1: ${diag.expectedDebugSha1}", style = MaterialTheme.typography.labelSmall)
             if (diag.apkSha256.isNotBlank()) {
-                Text("APK SHA-256: ${diag.apkSha256}", style = MaterialTheme.typography.labelSmall)
+                Text("Runtime APK SHA-256: ${diag.apkSha256}", style = MaterialTheme.typography.labelSmall)
             }
             if (diag.lastInitError.isNotBlank()) {
                 Text("Last Init Note: ${diag.lastInitError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             Text(
-                "• Google Login fix: Add APK SHA-1 & SHA-256 in Firebase Console (${diag.expectedProjectId}) -> Project Settings -> Android app (${diag.expectedAppId}), enable Google Sign-In provider, ensure oauth_client is populated in google-services.json, then rebuild.\n" +
+                "• Google Login / Signing Lock: Production release builds require the original upload keystore (${diag.expectedProductionSha1}) in CI secrets (ANDROID_KEYSTORE_BASE64). Debug builds use the locked debug cert (${diag.expectedDebugSha1}).\n" +
                     "• Gemini AI fix: Add Firebase App Check debug/Play Integrity token or enter a Gemini Direct API key in API Key Center.\n" +
                     "• Ollama fix: Start Ollama with OLLAMA_HOST=0.0.0.0:11434 for LAN/emulator access, run 'ollama pull qwen2.5:7b', and tap Test.",
                 style = MaterialTheme.typography.bodySmall,

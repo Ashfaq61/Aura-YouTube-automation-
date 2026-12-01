@@ -206,6 +206,15 @@ fun ApiKeyCenterScreen(viewModel: AuraViewModel) {
                     } else {
                         StatusPill("No API Key Needed")
                     }
+                    val pricingLabel = when {
+                        provider.estimatedCostPer1kUnits > 0.0 -> "Paid API (~$${String.format("%.4f", provider.estimatedCostPer1kUnits)}/1K)"
+                        provider.requiresApiKey -> "Key Quota"
+                        else -> "Free / Local"
+                    }
+                    StatusPill(
+                        label = pricingLabel,
+                        color = if (provider.estimatedCostPer1kUnits > 0.0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+                    )
                 }
 
                 if (provider.availableModelsCsv.isNotBlank()) {

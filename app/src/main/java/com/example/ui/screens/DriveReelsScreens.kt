@@ -126,6 +126,7 @@ fun DriveReelsFactoryScreen(viewModel: AuraViewModel) {
 
     val driveJobs by viewModel.driveVideoJobs.collectAsStateWithLifecycle()
     val extractedLinks by viewModel.extractedPdfLinks.collectAsStateWithLifecycle()
+    val extractedPdfText by viewModel.extractedPdfText.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val channels = (channelsState as? UiState.Success)?.data.orEmpty()
 
@@ -184,6 +185,7 @@ fun DriveReelsFactoryScreen(viewModel: AuraViewModel) {
             1 -> ManualPdfIngestTab(
                 viewModel = viewModel,
                 extractedLinks = extractedLinks,
+                extractedPdfText = extractedPdfText,
                 pdfMetadataMap = pdfMetadataMap
             )
 
@@ -227,6 +229,7 @@ private fun DriveFilesTab(
     exclusionRules: String
 ) {
     var oauthClientOverride by remember { mutableStateOf(viewModel.getDriveOAuthClientId()) }
+    var includeUploadScope by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -249,12 +252,14 @@ private fun DriveFilesTab(
                 driveAuthStatus = driveAuthStatus,
                 accountInfo = accountInfo,
                 oauthClientOverride = oauthClientOverride,
+                includeUploadScope = includeUploadScope,
+                onIncludeUploadScopeChange = { includeUploadScope = it },
                 onOauthClientChange = {
                     oauthClientOverride = it
                     viewModel.setDriveOAuthClientId(it)
                 },
-                onConnect = { viewModel.launchDriveOAuth(oauthClientOverride) },
-                onReconnect = { viewModel.reconnectDrive() },
+                onConnect = { viewModel.launchDriveOAuth(oauthClientOverride, includeUploadScope) },
+                onReconnect = { viewModel.reconnectDrive(includeUploadScope) },
                 onDisconnect = { viewModel.disconnectDrive() },
                 onRefresh = { viewModel.refreshDriveWorkspace() }
             )
@@ -363,6 +368,8 @@ private fun DriveConnectionCard(
     driveAuthStatus: String,
     accountInfo: DriveAccountInfo?,
     oauthClientOverride: String,
+    includeUploadScope: Boolean,
+    onIncludeUploadScopeChange: (Boolean) -> Unit,
     onOauthClientChange: (String) -> Unit,
     onConnect: () -> Unit,
     onReconnect: () -> Unit,
@@ -486,6 +493,22 @@ private fun DriveConnectionCard(
                     unfocusedTextColor = Color.White
                 )
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Allow Video Upload Scope (drive.file)", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    Text("Off = least-privilege read-only (drive.readonly)", color = Color(0xFFB0BEC5), style = MaterialTheme.typography.labelSmall)
+                }
+                Switch(
+                    checked = includeUploadScope,
+                    onCheckedChange = onIncludeUploadScopeChange,
+                    colors = SwitchDefaults.colors(checkedThumbColor = CyanAccent)
+                )
+            }
 
             // Buttons row
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1090,6 +1113,7 @@ private fun DriveFileItemCard(
 private fun ManualPdfIngestTab(
     viewModel: AuraViewModel,
     extractedLinks: List<String>,
+    extractedPdfText: String,
     pdfMetadataMap: Map<String, com.example.data.remote.PdfMetadata>
 ) {
     var collectionHint by remember { mutableStateOf("Tech & AI Reels") }
@@ -1240,6 +1264,34 @@ private fun ManualPdfIngestTab(
                         Text("PDF Title: ${meta.title.ifBlank { "Untitled" }}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White)
                         Text("Author: ${meta.author.ifBlank { "Unknown" }} • Pages: ${meta.pageCount}", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB0BEC5))
                         Text("Extracted Links: ${meta.extractedLinks.size}", style = MaterialTheme.typography.labelSmall, color = CyanAccent)
+                    }
+                }
+            }
+        }
+
+        if (extractedPdfText.isNotBlank()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = NavyCard),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, TurquoiseAccent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Extracted PDF Text", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = CyanAccent)
+                            StatusPill("${extractedPdfText.length} CHARS")
+                        }
+                        Text(
+                            text = extractedPdfText.take(1600),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White
+                        )
                     }
                 }
             }
