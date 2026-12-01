@@ -9,6 +9,45 @@ if (file("google-services.json").exists()) {
   apply(plugin = "com.google.gms.google-services")
 }
 
+val auraKeystorePath = providers.environmentVariable("AURA_KEYSTORE_PATH").orNull?.trim().orEmpty()
+val auraKeystorePassword = providers.environmentVariable("AURA_KEYSTORE_PASSWORD").orNull.orEmpty()
+val auraKeyAlias = providers.environmentVariable("AURA_KEY_ALIAS").orNull?.trim().orEmpty()
+val auraKeyPassword = providers.environmentVariable("AURA_KEY_PASSWORD").orNull.orEmpty()
+val hasAnyAuraSigningVar =
+  auraKeystorePath.isNotEmpty() ||
+    auraKeystorePassword.isNotEmpty() ||
+    auraKeyAlias.isNotEmpty() ||
+    auraKeyPassword.isNotEmpty()
+val isGithubActions =
+  providers.environmentVariable("GITHUB_ACTIONS").orNull.equals("true", ignoreCase = true)
+val requestedTasksLower = gradle.startParameter.taskNames.map { it.lowercase() }
+val isDebugApkPackagingRequested =
+  requestedTasksLower.any { task ->
+    (task.contains("assemble") || task.contains("package") || task.contains("bundle") || task.contains("install") || task.contains("validatesigning")) &&
+      !task.contains("release") &&
+      !task.contains("unittest")
+  }
+
+if (hasAnyAuraSigningVar || (isGithubActions && isDebugApkPackagingRequested)) {
+  if (
+    auraKeystorePath.isEmpty() ||
+      auraKeystorePassword.isEmpty() ||
+      auraKeyAlias.isEmpty() ||
+      auraKeyPassword.isEmpty()
+  ) {
+    throw org.gradle.api.GradleException(
+      "Missing required Debug APK signing environment variables. " +
+        "All of AURA_KEYSTORE_PATH, AURA_KEYSTORE_PASSWORD, AURA_KEY_ALIAS, and AURA_KEY_PASSWORD must be set."
+    )
+  }
+  val auraKeystoreFile = file(auraKeystorePath)
+  if (!auraKeystoreFile.isFile || auraKeystoreFile.length() == 0L) {
+    throw org.gradle.api.GradleException(
+      "AURA_KEYSTORE_PATH does not point to a valid non-empty keystore file: $auraKeystorePath"
+    )
+  }
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -39,6 +78,14 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
+    create("auraCiDebug") {
+      if (auraKeystorePath.isNotEmpty()) {
+        storeFile = file(auraKeystorePath)
+        storePassword = auraKeystorePassword
+        keyAlias = auraKeyAlias
+        keyPassword = auraKeyPassword
+      }
+    }
   }
 
   buildTypes {
@@ -53,7 +100,12 @@ android {
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfig =
+        if (auraKeystorePath.isNotEmpty()) {
+          signingConfigs.getByName("auraCiDebug")
+        } else {
+          signingConfigs.getByName("debugConfig")
+        }
     }
   }
   compileOptions {

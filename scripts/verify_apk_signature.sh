@@ -36,15 +36,17 @@ for apk in $APK_TARGET; do
 
   if [ -n "$APKSIGNER_BIN" ]; then
     METHOD="apksigner"
-    if ! CERT_OUT="$("$APKSIGNER_BIN" verify --print-certs "$apk" 2>&1)"; then
+    if ! CERT_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$apk" 2>&1)"; then
       echo "$CERT_OUT" | tee -a "$REPORT_OUT"
       echo "ERROR: apksigner cryptographic signature verification failed for $apk" | tee -a "$REPORT_OUT"
       if [ "$STRICT" = "true" ]; then
         exit 1
       fi
+    else
+      echo "$CERT_OUT" | tee -a "$REPORT_OUT"
     fi
-    RAW_SHA1="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-1 digest:' | head -n 1 | awk -F': ' '{print $2}' || true)"
-    RAW_SHA256="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-256 digest:' | head -n 1 | awk -F': ' '{print $2}' || true)"
+    RAW_SHA1="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-1 digest:' | head -n 1 | sed -E 's/.*:[[:space:]]*//' | tr -d ' \r\n' || true)"
+    RAW_SHA256="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-256 digest:' | head -n 1 | sed -E 's/.*:[[:space:]]*//' | tr -d ' \r\n' || true)"
     # apksigner prints hex without colons; format into XX:XX:...
     if [ -n "$RAW_SHA1" ]; then
       SHA1_VAL="$(echo "$RAW_SHA1" | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)/\1:/g; s/:$//')"
@@ -52,9 +54,12 @@ for apk in $APK_TARGET; do
     if [ -n "$RAW_SHA256" ]; then
       SHA256_VAL="$(echo "$RAW_SHA256" | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)/\1:/g; s/:$//')"
     fi
+  elif [ "$STRICT" = "true" ]; then
+    echo "ERROR: apksigner binary not found in PATH, ANDROID_HOME, or ANDROID_SDK_ROOT." | tee -a "$REPORT_OUT"
+    exit 1
   fi
 
-  if [ -z "$SHA1_VAL" ]; then
+  if [ -z "$SHA1_VAL" ] && [ "$STRICT" != "true" ]; then
     CERT_OUT="$(keytool -printcert -jarfile "$apk" 2>&1 || true)"
     SHA1_VAL="$(normalize_fp "$(echo "$CERT_OUT" | grep -iE 'SHA1:' | head -n 1 | sed -E 's/.*SHA1:[[:space:]]*//I')")"
     SHA256_VAL="$(normalize_fp "$(echo "$CERT_OUT" | grep -iE 'SHA256:' | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//I')")"
