@@ -122,12 +122,38 @@ jobs:
             echo "ERROR: Expected Debug APK not found at $APK_PATH"
             exit 1
           fi
-          chmod +x scripts/verify_apk_signature.sh
-          scripts/verify_apk_signature.sh "$APK_PATH" "$APPROVED_SHA1" "true" "debug-signing-report.txt"
-          if [ "$APPROVED_SHA1" != "$EXPECTED_KEYSTORE_SHA1" ]; then
-            echo "ERROR: APPROVED_SHA1 does not match decoded keystore SHA-1."
+
+          APKSIGNER_BIN="$(command -v apksigner || true)"
+          if [ -z "$APKSIGNER_BIN" ] && [ -n "${ANDROID_HOME:-}" ]; then
+            APKSIGNER_BIN="$(ls -1 "${ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$APKSIGNER_BIN" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            APKSIGNER_BIN="$(ls -1 "${ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$APKSIGNER_BIN" ]; then
+            echo "ERROR: apksigner binary not found in PATH, ANDROID_HOME, or ANDROID_SDK_ROOT."
             exit 1
           fi
+
+          if ! CERT_OUT="$("$APKSIGNER_BIN" verify --min-sdk-version 24 --verbose --print-certs "$APK_PATH" 2>&1)"; then
+            echo "$CERT_OUT" | tee debug-signing-report.txt
+            echo "ERROR: apksigner verification failed for $APK_PATH" | tee -a debug-signing-report.txt
+            exit 1
+          fi
+          echo "$CERT_OUT" | tee debug-signing-report.txt
+
+          EXTRACTED_SHA1="$(printf '%s\n' "$CERT_OUT" | grep -i "SHA-1 digest" | head -n 1 | awk '{print $NF}' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_SHA1="$(printf '%s' "$APPROVED_SHA1" | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
+          KEYSTORE_SHA1_HEX="$(printf '%s' "$EXPECTED_KEYSTORE_SHA1" | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]')"
+
+          echo "Extracted SHA-1: $EXTRACTED_SHA1" | tee -a debug-signing-report.txt
+          echo "Expected SHA-1:  $EXPECTED_SHA1" | tee -a debug-signing-report.txt
+
+          if [ -z "$EXTRACTED_SHA1" ] || [ "$EXTRACTED_SHA1" != "$EXPECTED_SHA1" ] || [ "$EXPECTED_SHA1" != "$KEYSTORE_SHA1_HEX" ]; then
+            echo "ERROR: SHA-1 verification failed! Extracted='$EXTRACTED_SHA1' Expected='$EXPECTED_SHA1'" | tee -a debug-signing-report.txt
+            exit 1
+          fi
+          echo "STATUS: VERIFIED" | tee -a debug-signing-report.txt
 
       - name: Cleanup Temporary Signing Files
         if: always()

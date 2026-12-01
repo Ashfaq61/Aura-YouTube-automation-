@@ -36,7 +36,7 @@ for apk in $APK_TARGET; do
 
   if [ -n "$APKSIGNER_BIN" ]; then
     METHOD="apksigner"
-    if ! CERT_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$apk" 2>&1)"; then
+    if ! CERT_OUT="$("$APKSIGNER_BIN" verify --min-sdk-version 24 --verbose --print-certs "$apk" 2>&1)"; then
       echo "$CERT_OUT" | tee -a "$REPORT_OUT"
       echo "ERROR: apksigner cryptographic signature verification failed for $apk" | tee -a "$REPORT_OUT"
       if [ "$STRICT" = "true" ]; then
@@ -45,9 +45,8 @@ for apk in $APK_TARGET; do
     else
       echo "$CERT_OUT" | tee -a "$REPORT_OUT"
     fi
-    RAW_SHA1="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-1 digest:' | head -n 1 | sed -E 's/.*:[[:space:]]*//' | tr -d ' \r\n' || true)"
-    RAW_SHA256="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-256 digest:' | head -n 1 | sed -E 's/.*:[[:space:]]*//' | tr -d ' \r\n' || true)"
-    # apksigner prints hex without colons; format into XX:XX:...
+    RAW_SHA1="$(printf '%s\n' "$CERT_OUT" | grep -i "SHA-1 digest" | head -n 1 | awk '{print $NF}' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]' || true)"
+    RAW_SHA256="$(printf '%s\n' "$CERT_OUT" | grep -i "SHA-256 digest" | head -n 1 | awk '{print $NF}' | tr -d ':\r\n ' | tr '[:upper:]' '[:lower:]' || true)"
     if [ -n "$RAW_SHA1" ]; then
       SHA1_VAL="$(echo "$RAW_SHA1" | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)/\1:/g; s/:$//')"
     fi
@@ -65,21 +64,24 @@ for apk in $APK_TARGET; do
     SHA256_VAL="$(normalize_fp "$(echo "$CERT_OUT" | grep -iE 'SHA256:' | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//I')")"
   fi
 
+  ACTUAL_HEX="$(echo "${SHA1_VAL:-}" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+  EXPECTED_HEX="$(echo "${EXPECTED_NORM:-}" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
   {
     echo "APK: $apk"
     echo "Method: $METHOD"
-    echo "SHA-1: ${SHA1_VAL:-UNAVAILABLE}"
+    echo "SHA-1: ${SHA1_VAL:-UNAVAILABLE} (hex: ${ACTUAL_HEX:-unavailable})"
     echo "SHA-256: ${SHA256_VAL:-UNAVAILABLE}"
-    echo "Expected SHA-1: ${EXPECTED_NORM:-ANY_NON_EPHEMERAL}"
+    echo "Expected SHA-1: ${EXPECTED_NORM:-ANY_NON_EPHEMERAL} (hex: ${EXPECTED_HEX:-any})"
   } | tee -a "$REPORT_OUT"
 
-  if [ -z "$SHA1_VAL" ]; then
+  if [ -z "$ACTUAL_HEX" ]; then
     echo "ERROR: APK is unsigned or certificate could not be extracted for $apk" | tee -a "$REPORT_OUT"
     if [ "$STRICT" = "true" ]; then
       exit 1
     fi
-  elif [ -n "$EXPECTED_NORM" ] && [ "$SHA1_VAL" != "$EXPECTED_NORM" ]; then
-    echo "ERROR: Signing certificate mismatch! Found $SHA1_VAL, expected $EXPECTED_NORM" | tee -a "$REPORT_OUT"
+  elif [ -n "$EXPECTED_HEX" ] && [ "$ACTUAL_HEX" != "$EXPECTED_HEX" ]; then
+    echo "ERROR: Signing certificate mismatch! Extracted=$ACTUAL_HEX, Expected=$EXPECTED_HEX" | tee -a "$REPORT_OUT"
     if [ "$STRICT" = "true" ]; then
       exit 1
     fi
