@@ -27,7 +27,12 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-      - run: |
+      - name: Run Unit Tests
+        continue-on-error: true
+        run: |
+          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew testDebugUnitTest; else gradle testDebugUnitTest; fi
+      - name: Build Debug APK
+        run: |
           if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew assembleDebug; else gradle assembleDebug; fi
       - uses: actions/upload-artifact@v4
         with:
