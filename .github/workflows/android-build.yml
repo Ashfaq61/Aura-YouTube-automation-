@@ -11,7 +11,7 @@ jobs:
   build_debug_apk:
     runs-on: ubuntu-latest
     env:
-      AURA_KEYSTORE_PATH: ${{ runner.temp }}/aura-release.keystore
+      AURA_KEYSTORE_PATH: /home/runner/work/_temp/aura-release.keystore
       AURA_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       AURA_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       AURA_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
