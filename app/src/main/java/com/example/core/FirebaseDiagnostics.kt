@@ -84,9 +84,9 @@ object FirebaseDiagnostics {
     private const val KEY_GEMINI_LAST_OK = "gemini_last_ok_ms"
     private const val KEY_OLLAMA_LAST_OK = "ollama_last_ok_ms"
 
-    const val EXPECTED_FIREBASE_PROJECT_ID = "aura-ai-c127c"
-    const val EXPECTED_FIREBASE_PROJECT_NUMBER = "328805170154"
-    const val EXPECTED_FIREBASE_APP_ID = "1:328805170154:android:04b193f1c10dce89d4d093"
+    const val EXPECTED_FIREBASE_PROJECT_ID = "gen-lang-client-0893344263"
+    const val EXPECTED_FIREBASE_PROJECT_NUMBER = "415743510022"
+    const val EXPECTED_FIREBASE_APP_ID = "1:415743510022:android:32dc5e24234caebbd16587"
     const val EXPECTED_PACKAGE_NAME = "com.aistudio.auraai.ytkmpq"
 
     private val _state = MutableStateFlow(FirebaseDiagnosticSnapshot())
