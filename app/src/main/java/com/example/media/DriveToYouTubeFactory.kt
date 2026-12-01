@@ -41,24 +41,8 @@ class DriveToYouTubeFactory(
     private val auraVideoEngine: AuraVideoEngine
 ) {
 
-    fun detectCategory(filenameOrPrompt: String, folderHint: String = ""): String {
-        val text = "$filenameOrPrompt $folderHint".lowercase()
-        return when {
-            listOf("story", "kahani", "moral", "tale", "narrative").any { it in text } -> "AI Story Reels"
-            listOf("talking object", "talking_object", "speaking_cup", "talking_car", "talking").any { it in text } -> "Talking Objects"
-            listOf("vegetable", "fruit", "tomato", "onion", "potato", "sabzi").any { it in text } -> "AI Vegetables"
-            listOf("earn", "earning", "income", "freelance", "money", "paisa", "business").any { it in text } -> "Earning Tips"
-            listOf("chef", "recipe", "cook", "kitchen", "biryani", "food").any { it in text } -> "Chef Reels"
-            listOf("cricket", "ipl", "psl", "babar", "kohli", "wicket", "match").any { it in text } -> "Cricket Reels"
-            listOf("quran", "islamic", "hadees", "hadith", "dua", "ramadan", "islam", "sunnah").any { it in text } -> "Islamic and Quran Reminders"
-            listOf("craft", "origami", "diy", "ar ", "augmented", "paper", "handmade").any { it in text } -> "AR and Craft"
-            listOf("glitch", "vfx", "cyberpunk", "distortion", "transition").any { it in text } -> "Glitch Videos"
-            listOf("learn", "tutorial", "science", "study", "fact", "history", "lesson", "edu").any { it in text } -> "Educational Videos"
-            listOf("tech", "ai ", "gadget", "coding", "software", "android", "robot").any { it in text } -> "Technology"
-            listOf("comedy", "funny", "meme", "viral", "entertainment", "prank").any { it in text } -> "Entertainment"
-            else -> "Educational Videos"
-        }
-    }
+    fun detectCategory(filenameOrPrompt: String, folderHint: String = ""): String =
+        detectCategoryStatic(filenameOrPrompt, folderHint)
 
     fun evaluateCopyrightSafety(filename: String, sourceUrl: String): Pair<Boolean, String> {
         val combined = "$filename $sourceUrl".lowercase()
@@ -151,7 +135,10 @@ class DriveToYouTubeFactory(
         return Result.success(out)
     }
 
-    suspend fun downloadAndVerifyJob(job: DriveVideoJobEntity): Result<DriveVideoJobEntity> {
+    suspend fun downloadAndVerifyJob(
+        job: DriveVideoJobEntity,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long, speed: Long) -> Unit)? = null
+    ): Result<DriveVideoJobEntity> {
         val workDir = File(context.filesDir, "drive_reels/${job.jobId}").apply { mkdirs() }
         val targetName = job.originalFilename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "${job.jobId}.mp4" }
         val localDest = File(workDir, targetName)
@@ -159,9 +146,24 @@ class DriveToYouTubeFactory(
         localDb.driveVideoJobDao().upsert(job.copy(uploadStatus = "DOWNLOADING", updatedAtMs = System.currentTimeMillis()))
 
         val dlRes = if (job.sourcePdfFileId.isBlank() && !job.driveFileId.startsWith("pdf_")) {
-            driveClient.downloadDriveFile(job.driveFileId, localDest)
+            driveClient.downloadDriveFileResumable(
+                driveFileId = job.driveFileId,
+                destFile = localDest,
+                expectedSha256 = job.sourceSha256,
+                onProgress = onProgress
+            )
         } else if (job.sourceDownloadUrl.startsWith("http")) {
-            driveClient.downloadFileResumable(job.sourceDownloadUrl, localDest)
+            val extractedDriveId = driveClient.extractDriveFileIdFromUrl(job.sourceDownloadUrl)
+            if (extractedDriveId != null && driveClient.isConnected()) {
+                driveClient.downloadDriveFileResumable(
+                    driveFileId = extractedDriveId,
+                    destFile = localDest,
+                    expectedSha256 = job.sourceSha256,
+                    onProgress = onProgress
+                )
+            } else {
+                driveClient.downloadFileResumable(job.sourceDownloadUrl, localDest, expectedSha256 = job.sourceSha256)
+            }
         } else {
             return Result.failure(IllegalStateException("No downloadable URL or Drive file ID present"))
         }
@@ -493,6 +495,25 @@ class DriveToYouTubeFactory(
     }
 
     companion object {
+        fun detectCategoryStatic(filenameOrPrompt: String, folderHint: String = ""): String {
+            val text = "$filenameOrPrompt $folderHint".lowercase()
+            return when {
+                listOf("story", "kahani", "moral", "tale", "narrative").any { it in text } -> "AI Story Reels"
+                listOf("talking object", "talking_object", "speaking_cup", "talking_car", "talking").any { it in text } -> "Talking Objects"
+                listOf("vegetable", "fruit", "tomato", "onion", "potato", "sabzi").any { it in text } -> "AI Vegetables"
+                listOf("earn", "earning", "income", "freelance", "money", "paisa", "business").any { it in text } -> "Earning Tips"
+                listOf("chef", "recipe", "cook", "kitchen", "biryani", "food").any { it in text } -> "Chef Reels"
+                listOf("cricket", "ipl", "psl", "babar", "kohli", "wicket", "match").any { it in text } -> "Cricket Reels"
+                listOf("quran", "islamic", "hadees", "hadith", "dua", "ramadan", "islam", "sunnah").any { it in text } -> "Islamic and Quran Reminders"
+                listOf("craft", "origami", "diy", "ar ", "augmented", "paper", "handmade").any { it in text } -> "AR and Craft"
+                listOf("glitch", "vfx", "cyberpunk", "distortion", "transition").any { it in text } -> "Glitch Videos"
+                listOf("learn", "tutorial", "science", "study", "fact", "history", "lesson", "edu").any { it in text } -> "Educational Videos"
+                listOf("tech", "ai ", "gadget", "coding", "software", "android", "robot").any { it in text } -> "Technology"
+                listOf("comedy", "funny", "meme", "viral", "entertainment", "prank").any { it in text } -> "Entertainment"
+                else -> "Educational Videos"
+            }
+        }
+
         val SUPPORTED_CATEGORIES = listOf(
             "AI Story Reels",
             "Talking Objects",

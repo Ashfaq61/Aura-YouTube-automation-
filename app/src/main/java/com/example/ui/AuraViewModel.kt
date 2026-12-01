@@ -79,6 +79,21 @@ import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubRepoSummary
 import com.example.data.remote.GitHubWorkflowRun
 import com.example.data.remote.GoogleDriveClient
+import com.example.data.remote.DriveAccountInfo
+import com.example.data.remote.DriveFileCategory
+import com.example.data.remote.DriveSortField
+import com.example.data.remote.DownloadProgressInfo
+import com.example.data.remote.PdfMetadata
+import com.example.data.remote.SortOrder
+import com.example.media.DriveDownloadWorker
+import com.example.media.DriveFolderMonitorWorker
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.example.data.remote.ModelProviderClient
 import com.example.data.remote.TrendResearchClient
 import com.example.data.remote.VerifiedApkResult
@@ -112,6 +127,7 @@ import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class WorkflowProgressState(
     val running: Boolean = false,
@@ -371,11 +387,56 @@ class AuraViewModel(
     private val _driveConnected = MutableStateFlow(driveClient.isConnected())
     val driveConnected: StateFlow<Boolean> = _driveConnected.asStateFlow()
 
+    private val _driveAuthStatus = MutableStateFlow(driveClient.getAuthStatus())
+    val driveAuthStatus: StateFlow<String> = _driveAuthStatus.asStateFlow()
+
+    private val _driveAccountInfo = MutableStateFlow<DriveAccountInfo?>(driveClient.getSavedAccountInfo())
+    val driveAccountInfo: StateFlow<DriveAccountInfo?> = _driveAccountInfo.asStateFlow()
+
     private val _driveFolders = MutableStateFlow<List<DriveFolderItem>>(emptyList())
     val driveFolders: StateFlow<List<DriveFolderItem>> = _driveFolders.asStateFlow()
 
+    private val _driveCurrentFolder = MutableStateFlow<DriveFolderItem?>(null)
+    val driveCurrentFolder: StateFlow<DriveFolderItem?> = _driveCurrentFolder.asStateFlow()
+
+    private val _driveFolderBreadcrumbs = MutableStateFlow<List<DriveFolderItem>>(emptyList())
+    val driveFolderBreadcrumbs: StateFlow<List<DriveFolderItem>> = _driveFolderBreadcrumbs.asStateFlow()
+
     private val _driveFiles = MutableStateFlow<List<DriveFileItem>>(emptyList())
     val driveFiles: StateFlow<List<DriveFileItem>> = _driveFiles.asStateFlow()
+
+    private val _driveSelectedFileIds = MutableStateFlow<Set<String>>(emptySet())
+    val driveSelectedFileIds: StateFlow<Set<String>> = _driveSelectedFileIds.asStateFlow()
+
+    private val _driveSearchQuery = MutableStateFlow("")
+    val driveSearchQuery: StateFlow<String> = _driveSearchQuery.asStateFlow()
+
+    private val _driveCategoryFilter = MutableStateFlow(DriveFileCategory.ALL)
+    val driveCategoryFilter: StateFlow<DriveFileCategory> = _driveCategoryFilter.asStateFlow()
+
+    private val _driveSortField = MutableStateFlow(DriveSortField.DATE)
+    val driveSortField: StateFlow<DriveSortField> = _driveSortField.asStateFlow()
+
+    private val _driveSortOrder = MutableStateFlow(SortOrder.DESC)
+    val driveSortOrder: StateFlow<SortOrder> = _driveSortOrder.asStateFlow()
+
+    private val _downloadProgressMap = MutableStateFlow<Map<String, DownloadProgressInfo>>(emptyMap())
+    val downloadProgressMap: StateFlow<Map<String, DownloadProgressInfo>> = _downloadProgressMap.asStateFlow()
+
+    private val _driveMonitoringEnabled = MutableStateFlow(false)
+    val driveMonitoringEnabled: StateFlow<Boolean> = _driveMonitoringEnabled.asStateFlow()
+
+    private val _driveMonitoredFolderId = MutableStateFlow<String?>(null)
+    val driveMonitoredFolderId: StateFlow<String?> = _driveMonitoredFolderId.asStateFlow()
+
+    private val _driveMonitoredFolderName = MutableStateFlow("My Drive")
+    val driveMonitoredFolderName: StateFlow<String> = _driveMonitoredFolderName.asStateFlow()
+
+    private val _driveExclusionPatterns = MutableStateFlow("*draft*, *raw*, *temp*")
+    val driveExclusionPatterns: StateFlow<String> = _driveExclusionPatterns.asStateFlow()
+
+    private val _pdfMetadataMap = MutableStateFlow<Map<String, PdfMetadata>>(emptyMap())
+    val pdfMetadataMap: StateFlow<Map<String, PdfMetadata>> = _pdfMetadataMap.asStateFlow()
 
     private val _extractedPdfLinks = MutableStateFlow<List<String>>(emptyList())
     val extractedPdfLinks: StateFlow<List<String>> = _extractedPdfLinks.asStateFlow()
@@ -455,11 +516,16 @@ class AuraViewModel(
                 val res = driveClient.handleOAuthRedirectUri(uri)
                 if (res.isSuccess) {
                     _driveConnected.value = true
-                    _driveFolders.value = driveClient.listFolders().getOrDefault(emptyList())
-                    _driveFiles.value = driveClient.listMediaAndPdfs().getOrDefault(emptyList())
+                    _driveAuthStatus.value = "CONNECTED"
+                    _driveAccountInfo.value = driveClient.getSavedAccountInfo()
+                    val foldersRes = driveClient.listFolders()
+                    if (foldersRes.isSuccess) _driveFolders.value = foldersRes.getOrThrow()
+                    val filesRes = driveClient.listFiles()
+                    if (filesRes.isSuccess) _driveFiles.value = filesRes.getOrThrow()
                     firestore.appendAuditLog("DRIVE", "GOOGLE_DRIVE_OAUTH", "Connected Google Drive", "Folders=${_driveFolders.value.size}", "SUCCESS")
                     _statusBanner.value = "Google Drive connected (${_driveFiles.value.size} files found)."
                 } else {
+                    _driveAuthStatus.value = "ERROR"
                     _statusBanner.value = "Drive OAuth failed: ${res.exceptionOrNull()?.message}"
                 }
             }
@@ -1951,33 +2017,133 @@ class AuraViewModel(
         }
     }
 
+    fun getDriveOAuthClientId(): String = driveClient.getOAuthClientId()
+
+    fun setDriveOAuthClientId(clientId: String) {
+        driveClient.setOAuthClientId(clientId)
+        _statusBanner.value = "Google Drive OAuth Client ID saved securely in Android Keystore."
+    }
+
     fun launchDriveOAuth(oauthClientIdOverride: String = "") {
+        _driveAuthStatus.value = "CONNECTING"
         val res = driveClient.launchDriveOAuthPkceFlow(app, oauthClientIdOverride)
         if (res.isFailure) {
+            _driveAuthStatus.value = "ERROR"
             _statusBanner.value = res.exceptionOrNull()?.message ?: "Unable to open Google Drive OAuth"
         }
+    }
+
+    fun reconnectDrive() {
+        launchDriveOAuth()
     }
 
     fun disconnectDrive() {
         driveClient.disconnect()
         _driveConnected.value = false
+        _driveAuthStatus.value = "DISCONNECTED"
+        _driveAccountInfo.value = null
         _driveFolders.value = emptyList()
+        _driveCurrentFolder.value = null
+        _driveFolderBreadcrumbs.value = emptyList()
         _driveFiles.value = emptyList()
+        _driveSelectedFileIds.value = emptySet()
+        _downloadProgressMap.value = emptyMap()
         _statusBanner.value = "Google Drive OAuth disconnected."
     }
 
-    fun refreshDriveWorkspace(folderId: String? = null) {
+    fun refreshDriveWorkspace(folderId: String? = _driveCurrentFolder.value?.id) {
         launchTask("Browse Google Drive") {
-            val foldersRes = driveClient.listFolders()
+            val foldersRes = driveClient.listFolders(parentId = folderId)
             if (foldersRes.isSuccess) _driveFolders.value = foldersRes.getOrThrow()
-            val filesRes = driveClient.listMediaAndPdfs(folderId)
+
+            val filesRes = driveClient.listFiles(
+                folderId = folderId,
+                searchQuery = _driveSearchQuery.value,
+                category = _driveCategoryFilter.value,
+                sortBy = _driveSortField.value,
+                sortOrder = _driveSortOrder.value
+            )
             if (filesRes.isSuccess) {
                 _driveFiles.value = filesRes.getOrThrow()
-                _statusBanner.value = "Loaded ${_driveFiles.value.size} Drive videos/PDFs."
+                _driveAuthStatus.value = "CONNECTED"
+                _statusBanner.value = "Loaded ${_driveFiles.value.size} file(s) in ${_driveCurrentFolder.value?.name ?: "My Drive"}."
             } else {
-                _statusBanner.value = "Drive error: ${filesRes.exceptionOrNull()?.message}"
+                val err = filesRes.exceptionOrNull()?.message.orEmpty()
+                if (err.contains("401") || err.contains("expired", true)) {
+                    _driveAuthStatus.value = GoogleDriveClient.STATUS_EXPIRED
+                }
+                _statusBanner.value = "Drive error: $err"
             }
         }
+    }
+
+    fun navigateIntoFolder(folder: DriveFolderItem) {
+        _driveCurrentFolder.value = folder
+        _driveFolderBreadcrumbs.value = _driveFolderBreadcrumbs.value + folder
+        refreshDriveWorkspace(folder.id)
+    }
+
+    fun navigateUpFolder() {
+        val crumbs = _driveFolderBreadcrumbs.value
+        if (crumbs.isEmpty()) return
+        val newCrumbs = crumbs.dropLast(1)
+        _driveFolderBreadcrumbs.value = newCrumbs
+        _driveCurrentFolder.value = newCrumbs.lastOrNull()
+        refreshDriveWorkspace(_driveCurrentFolder.value?.id)
+    }
+
+    fun navigateToBreadcrumb(index: Int) {
+        if (index < 0) {
+            _driveFolderBreadcrumbs.value = emptyList()
+            _driveCurrentFolder.value = null
+            refreshDriveWorkspace(null)
+            return
+        }
+        val crumbs = _driveFolderBreadcrumbs.value
+        if (index < crumbs.size) {
+            val target = crumbs[index]
+            _driveFolderBreadcrumbs.value = crumbs.take(index + 1)
+            _driveCurrentFolder.value = target
+            refreshDriveWorkspace(target.id)
+        }
+    }
+
+    fun setDriveSearchQuery(query: String) {
+        _driveSearchQuery.value = query
+        refreshDriveWorkspace(_driveCurrentFolder.value?.id)
+    }
+
+    fun setDriveCategoryFilter(category: DriveFileCategory) {
+        _driveCategoryFilter.value = category
+        refreshDriveWorkspace(_driveCurrentFolder.value?.id)
+    }
+
+    fun setDriveSorting(field: DriveSortField, order: SortOrder) {
+        _driveSortField.value = field
+        _driveSortOrder.value = order
+        refreshDriveWorkspace(_driveCurrentFolder.value?.id)
+    }
+
+    fun setDriveSort(field: DriveSortField, order: SortOrder) {
+        setDriveSorting(field, order)
+    }
+
+    fun toggleFileSelection(fileId: String) {
+        val current = _driveSelectedFileIds.value.toMutableSet()
+        if (current.contains(fileId)) {
+            current.remove(fileId)
+        } else {
+            current.add(fileId)
+        }
+        _driveSelectedFileIds.value = current
+    }
+
+    fun selectAllFiles() {
+        _driveSelectedFileIds.value = _driveFiles.value.map { it.id }.toSet()
+    }
+
+    fun deselectAllFiles() {
+        _driveSelectedFileIds.value = emptySet()
     }
 
     fun queueDriveVideoItem(item: DriveFileItem, folderHint: String = "") {
@@ -1992,49 +2158,251 @@ class AuraViewModel(
         }
     }
 
-    fun ingestDrivePdf(item: DriveFileItem) {
+    fun downloadAndQueueSelectedFiles() {
+        val selectedIds = _driveSelectedFileIds.value
+        if (selectedIds.isEmpty()) return
+        val itemsToDownload = _driveFiles.value.filter { selectedIds.contains(it.id) }
         val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
-        launchTask("Extract PDF Links") {
-            val res = driveToYouTubeFactory.ingestPdfLinkSheet(item.id, item.name, channels)
-            _statusBanner.value = if (res.isSuccess) {
-                "Extracted & queued ${res.getOrThrow().size} video URLs from ${item.name}."
-            } else {
-                "PDF extraction error: ${res.exceptionOrNull()?.message}"
+
+        launchTask("Batch Queue & Download") {
+            val folderName = _driveCurrentFolder.value?.name ?: "My Drive"
+            val queuedJobs = driveToYouTubeFactory.discoverAndQueueDriveFiles(itemsToDownload, channels, folderName)
+            _driveSelectedFileIds.value = emptySet()
+            _statusBanner.value = "Queued ${queuedJobs.size} file(s). Starting downloads..."
+
+            for (job in queuedJobs) {
+                downloadDriveJobWithProgress(job)
             }
         }
     }
 
-    fun ingestManualPdfOrUrl(titleHint: String, rawTextOrUrl: String) {
-        val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
-        launchTask("Extract Links") {
-            val links = driveClient.extractLinksFromPdfBytes(rawTextOrUrl.toByteArray())
-            _extractedPdfLinks.value = links
-            val fakeItems = links.mapIndexed { idx, u ->
-                val did = driveClient.extractDriveFileIdFromUrl(u) ?: "url_${UUID.randomUUID().toString().take(8)}"
-                DriveFileItem(
-                    id = did,
-                    name = "${titleHint.ifBlank { "drive_reel" }.replace(' ', '_')}_${idx + 1}.mp4",
-                    mimeType = "video/mp4",
-                    sizeBytes = 0L,
-                    md5Checksum = "",
-                    modifiedTime = "",
-                    webViewLink = u
+    fun downloadDriveJobWithProgress(job: DriveVideoJobEntity) {
+        launchTask("Download ${job.originalFilename}") {
+            val progressMap = _downloadProgressMap.value.toMutableMap()
+            progressMap[job.jobId] = DownloadProgressInfo(
+                driveFileId = job.driveFileId,
+                filename = job.originalFilename,
+                bytesDownloaded = 0L,
+                totalBytes = 0L,
+                progressPercent = 0,
+                speedBytesPerSec = 0L,
+                status = "DOWNLOADING"
+            )
+            _downloadProgressMap.value = progressMap
+
+            val res = driveToYouTubeFactory.downloadAndVerifyJob(
+                job = job,
+                onProgress = { downloaded, total, speed ->
+                    val map = _downloadProgressMap.value.toMutableMap()
+                    val pct = if (total > 0L) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
+                    map[job.jobId] = DownloadProgressInfo(
+                        driveFileId = job.driveFileId,
+                        filename = job.originalFilename,
+                        bytesDownloaded = downloaded,
+                        totalBytes = total,
+                        progressPercent = pct,
+                        speedBytesPerSec = speed,
+                        status = "DOWNLOADING"
+                    )
+                    _downloadProgressMap.value = map
+                }
+            )
+
+            val updatedMap = _downloadProgressMap.value.toMutableMap()
+            if (res.isSuccess) {
+                val downloaded = res.getOrThrow()
+                updatedMap[job.jobId] = DownloadProgressInfo(
+                    driveFileId = job.driveFileId,
+                    filename = job.originalFilename,
+                    bytesDownloaded = downloaded.sourceSha256.length.toLong(),
+                    totalBytes = downloaded.sourceSha256.length.toLong(),
+                    progressPercent = 100,
+                    speedBytesPerSec = 0L,
+                    status = "COMPLETED",
+                    destFilePath = downloaded.localSourcePath,
+                    sha256 = downloaded.sourceSha256
                 )
+                _statusBanner.value = "Verified & ready: ${job.originalFilename} (SHA-256 passed)"
+            } else {
+                val err = res.exceptionOrNull()?.message ?: "Download error"
+                updatedMap[job.jobId] = DownloadProgressInfo(
+                    driveFileId = job.driveFileId,
+                    filename = job.originalFilename,
+                    bytesDownloaded = 0L,
+                    totalBytes = 0L,
+                    progressPercent = 0,
+                    speedBytesPerSec = 0L,
+                    status = "FAILED",
+                    errorMessage = err
+                )
+                _statusBanner.value = "Download failed: $err"
             }
-            val queued = driveToYouTubeFactory.discoverAndQueueDriveFiles(fakeItems, channels, titleHint)
-            _statusBanner.value = "Extracted ${links.size} links -> queued ${queued.size} new Reels."
+            _downloadProgressMap.value = updatedMap
+        }
+    }
+
+    fun pauseDownload(jobId: String) {
+        val map = _downloadProgressMap.value.toMutableMap()
+        map[jobId]?.let {
+            map[jobId] = it.copy(status = "PAUSED")
+            _downloadProgressMap.value = map
+        }
+    }
+
+    fun resumeDownload(job: DriveVideoJobEntity) {
+        downloadDriveJobWithProgress(job)
+    }
+
+    fun cancelDownload(jobId: String) {
+        val map = _downloadProgressMap.value.toMutableMap()
+        map[jobId]?.let {
+            map[jobId] = it.copy(status = "CANCELLED")
+            _downloadProgressMap.value = map
+        }
+    }
+
+    fun retryDownload(job: DriveVideoJobEntity) {
+        downloadDriveJobWithProgress(job)
+    }
+
+    fun enqueueDriveBackgroundDownload(job: DriveVideoJobEntity) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresStorageNotLow(true)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<DriveDownloadWorker>()
+            .setConstraints(constraints)
+            .setInputData(
+                workDataOf(
+                    DriveDownloadWorker.KEY_DRIVE_FILE_ID to job.driveFileId,
+                    DriveDownloadWorker.KEY_JOB_ID to job.jobId,
+                    DriveDownloadWorker.KEY_FILENAME to job.originalFilename,
+                    DriveDownloadWorker.KEY_EXPECTED_SHA256 to job.sourceSha256
+                )
+            )
+            .build()
+
+        WorkManager.getInstance(app).enqueue(request)
+        _statusBanner.value = "Enqueued persistent background download for ${job.originalFilename}"
+    }
+
+    fun setDriveMonitoring(enabled: Boolean, folderId: String?, folderName: String?, exclusionRules: String) {
+        _driveMonitoringEnabled.value = enabled
+        _driveMonitoredFolderId.value = folderId
+        _driveMonitoredFolderName.value = folderName ?: "My Drive"
+        _driveExclusionPatterns.value = exclusionRules
+
+        if (enabled && !folderId.isNullOrBlank()) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val syncRequest = PeriodicWorkRequestBuilder<DriveFolderMonitorWorker>(
+                1, TimeUnit.HOURS
+            )
+                .setConstraints(constraints)
+                .setInputData(
+                    workDataOf(
+                        DriveFolderMonitorWorker.KEY_FOLDER_ID to folderId,
+                        DriveFolderMonitorWorker.KEY_FOLDER_NAME to (folderName ?: "Drive Folder"),
+                        DriveFolderMonitorWorker.KEY_EXCLUDE_PATTERNS to exclusionRules
+                    )
+                )
+                .build()
+
+            WorkManager.getInstance(app).enqueueUniquePeriodicWork(
+                "aura_drive_folder_monitor",
+                ExistingPeriodicWorkPolicy.UPDATE,
+                syncRequest
+            )
+            _statusBanner.value = "Automatic Drive monitoring active for '$folderName'"
+        } else {
+            WorkManager.getInstance(app).cancelUniqueWork("aura_drive_folder_monitor")
+            _statusBanner.value = "Automatic Drive monitoring disabled"
+        }
+    }
+
+    fun runManualFolderSync() {
+        val fid = _driveMonitoredFolderId.value ?: _driveCurrentFolder.value?.id
+        if (fid.isNullOrBlank()) {
+            _statusBanner.value = "Select a folder to monitor first"
+            return
+        }
+        val folderName = _driveMonitoredFolderName.value
+        val exclusions = _driveExclusionPatterns.value.split(",").map { it.trim() }.filter { it.isNotBlank() }
+
+        launchTask("Sync Monitored Folder") {
+            val existing = localDb.driveVideoJobDao().getAllOnce().map { it.driveFileId }.toSet()
+            val res = driveClient.checkForNewVideosInFolder(fid, existing, exclusions)
+            if (res.isSuccess) {
+                val newVideos = res.getOrThrow()
+                if (newVideos.isEmpty()) {
+                    _statusBanner.value = "Folder sync complete: no new videos in '$folderName'."
+                } else {
+                    val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
+                    val queued = driveToYouTubeFactory.discoverAndQueueDriveFiles(newVideos, channels, folderName)
+                    _statusBanner.value = "Sync complete: queued ${queued.size} newly discovered video(s)!"
+                }
+            } else {
+                _statusBanner.value = "Sync error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun inspectPdfDetails(fileItem: DriveFileItem) {
+        launchTask("Inspect PDF Details") {
+            val token = driveClient.ensureValidAccessToken().getOrThrow()
+            val url = "https://www.googleapis.com/drive/v3/files/${fileItem.id}?alt=media"
+            val req = okhttp3.Request.Builder().url(url).addHeader("Authorization", "Bearer $token").get().build()
+            val client = okhttp3.OkHttpClient()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    _statusBanner.value = "Unable to fetch PDF HTTP ${resp.code}"
+                    return@launchTask
+                }
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                val meta = driveClient.extractPdfMetadata(bytes)
+                val map = _pdfMetadataMap.value.toMutableMap()
+                map[fileItem.id] = meta
+                _pdfMetadataMap.value = map
+                _extractedPdfLinks.value = meta.extractedLinks
+                _statusBanner.value = "PDF Inspected: ${meta.pageCount} pages, ${meta.extractedLinks.size} links found."
+            }
+        }
+    }
+
+    fun ingestManualPdfOrUrl(categoryHint: String, rawText: String) {
+        launchTask("Ingest Manual URLs") {
+            val lines = rawText.split("\n", "\r").map { it.trim() }.filter { it.isNotBlank() }
+            val channels = (channelsState.value as? UiState.Success)?.data.orEmpty()
+            val cat = categoryHint.ifBlank { "General Reels" }
+            var queuedCount = 0
+            lines.forEachIndexed { idx, url ->
+                val fileId = driveClient.extractDriveFileIdFromUrl(url) ?: "manual_${System.currentTimeMillis()}_$idx"
+                if (localDb.driveVideoJobDao().findByDriveFileId(fileId) != null) return@forEachIndexed
+                val filename = url.substringAfterLast('/').substringBefore('?').ifBlank { "Manual_Reel_$idx.mp4" }
+                val (chId, plId) = driveToYouTubeFactory.assignChannelAndPlaylist(cat, channels)
+                val job = DriveVideoJobEntity(
+                    jobId = "drv_man_${UUID.randomUUID().toString().take(8)}",
+                    driveFileId = fileId,
+                    sourceDownloadUrl = url,
+                    originalFilename = filename,
+                    detectedCategory = cat,
+                    assignedChannelId = chId,
+                    assignedPlaylistId = plId,
+                    uploadStatus = "DISCOVERED"
+                )
+                localDb.driveVideoJobDao().upsert(job)
+                queuedCount++
+            }
+            _statusBanner.value = "Ingested $queuedCount video link(s) successfully!"
+            refreshDriveWorkspace()
         }
     }
 
     fun downloadDriveJob(job: DriveVideoJobEntity) {
-        launchTask("Download Drive Reel") {
-            val res = driveToYouTubeFactory.downloadAndVerifyJob(job)
-            _statusBanner.value = if (res.isSuccess) {
-                "Downloaded & verified ${res.getOrThrow().originalFilename}."
-            } else {
-                "Download error: ${res.exceptionOrNull()?.message}"
-            }
-        }
+        downloadDriveJobWithProgress(job)
     }
 
     fun editDriveJob(job: DriveVideoJobEntity, languageLabel: String = "English + Urdu") {
