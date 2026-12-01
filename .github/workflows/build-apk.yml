@@ -10,38 +10,132 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-      - name: Restore Persistent Debug Keystore (Never Ephemeral)
+
+      - name: Decode & Validate Signing Keystore
         env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d ' \n\r' < debug.keystore.base64 | base64 -d > debug.keystore
-          else
-            echo "ERROR: DEBUG_KEYSTORE_BASE64 and debug.keystore.base64 are missing. Refusing ephemeral key generation."
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "ERROR: Missing one or more required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            echo "Refusing to generate an ephemeral keystore or fall back to default debug signing."
             exit 1
           fi
-          keytool -list -v -keystore debug.keystore -storepass android | grep -E 'Alias|SHA1:|SHA256:'
+
+          KEYSTORE_FILE="${{ runner.temp }}/aura-signing.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          if ! CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" 2>/dev/null)"; then
+            echo "ERROR: Decoded keystore cannot be opened with KEYSTORE_PASSWORD or KEY_ALIAS was not found."
+            rm -f "$KEYSTORE_FILE"
+            exit 1
+          fi
+
+          KEYSTORE_SHA1="$(printf '%s\n' "$CERT_INFO" | grep -iE 'SHA1:' | head -n 1 | sed -E 's/.*SHA1:[[:space:]]*//I' | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
+          KEYSTORE_SHA256="$(printf '%s\n' "$CERT_INFO" | grep -iE 'SHA256:' | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//I' | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
+          if [ -z "$KEYSTORE_SHA1" ]; then
+            echo "ERROR: Could not extract SHA-1 fingerprint from decoded keystore."
+            rm -f "$KEYSTORE_FILE"
+            exit 1
+          fi
+
+          echo "Keystore SHA-1:  $KEYSTORE_SHA1"
+          echo "Keystore SHA-256: ${KEYSTORE_SHA256:-UNAVAILABLE}"
+
+          SHA1_HEX_LOWER="$(printf '%s' "$KEYSTORE_SHA1" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -f "app/google-services.json" ] && grep -qi "$SHA1_HEX_LOWER" app/google-services.json; then
+            echo "Firebase config check: Keystore SHA-1 matches certificate_hash in app/google-services.json."
+          else
+            echo "WARNING: Keystore SHA-1 does not appear in app/google-services.json oauth_client certificate_hash; ensure this SHA-1 is registered in Firebase Console."
+          fi
+
+          {
+            echo "CI_KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "EXPECTED_KEYSTORE_SHA1=$KEYSTORE_SHA1"
+          } >> "$GITHUB_ENV"
+
+          cat > "${{ runner.temp }}/ci-signing.init.gradle" << 'EOF'
+          gradle.beforeProject { proj ->
+              proj.pluginManager.withPlugin("com.android.application") {
+                  def ac = proj.extensions.findByName("androidComponents")
+                  if (ac == null) {
+                      throw new GradleException("androidComponents extension unavailable for CI signing configuration.")
+                  }
+                  ac.finalizeDsl { ext ->
+                      def ksPath = proj.providers.environmentVariable("CI_KEYSTORE_PATH").orNull
+                      def ksPass = proj.providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+                      def alias = proj.providers.environmentVariable("KEY_ALIAS").orNull
+                      def keyPass = proj.providers.environmentVariable("KEY_PASSWORD").orNull
+                      if (!ksPath || !ksPass || !alias || !keyPass) {
+                          throw new GradleException("Missing required CI signing environment variables. Refusing default debug signing.")
+                      }
+                      def ksFile = proj.file(ksPath)
+                      if (!ksFile.exists()) {
+                          throw new GradleException("Decoded CI keystore file does not exist.")
+                      }
+                      def dbg = ext.signingConfigs.findByName("debugConfig")
+                      if (dbg == null) {
+                          throw new GradleException("debugConfig signingConfig not found in :app.")
+                      }
+                      dbg.storeFile = ksFile
+                      dbg.storePassword = ksPass
+                      dbg.keyAlias = alias
+                      dbg.keyPassword = keyPass
+                      ext.buildTypes.getByName("debug").signingConfig = dbg
+                  }
+              }
+          }
+          EOF
+
       - name: Run Unit Tests
         run: |
-          if [ -f "./gradlew" ]; then chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest; else gradle :app:testDebugUnitTest; fi
-      - name: Build Debug APK
-        run: |
-          if [ -f "./gradlew" ]; then ./gradlew :app:assembleDebug; else gradle :app:assembleDebug; fi
-      - name: Verify Debug APK Signature
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:testDebugUnitTest
+          else
+            gradle :app:testDebugUnitTest
+          fi
+
+      - name: Build Signed Debug APK
         env:
-          EXPECTED_DEBUG_SHA1: ${{ vars.APPROVED_DEBUG_SHA1 || '8E:2D:92:B5:55:8D:53:59:A9:5F:6D:9A:75:59:2F:B0:3C:A2:34:54' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew :app:assembleDebug --init-script "${{ runner.temp }}/ci-signing.init.gradle"
+          else
+            gradle :app:assembleDebug --init-script "${{ runner.temp }}/ci-signing.init.gradle"
+          fi
+
+      - name: Verify Debug APK Signature & Certificate SHA-1
+        env:
+          APPROVED_SHA1: ${{ vars.EXPECTED_APK_SHA1 || env.EXPECTED_KEYSTORE_SHA1 }}
         run: |
           chmod +x scripts/verify_apk_signature.sh
-          scripts/verify_apk_signature.sh "app/build/outputs/apk/debug/*.apk" "$EXPECTED_DEBUG_SHA1" "true" "debug-signing-report.txt"
+          scripts/verify_apk_signature.sh "app/build/outputs/apk/debug/*.apk" "$APPROVED_SHA1" "true" "debug-signing-report.txt"
+          if [ "$APPROVED_SHA1" != "$EXPECTED_KEYSTORE_SHA1" ]; then
+            echo "ERROR: EXPECTED_APK_SHA1 does not match decoded keystore SHA-1."
+            exit 1
+          fi
+
+      - name: Cleanup Temporary Signing Files
+        if: always()
+        run: |
+          rm -f "${{ runner.temp }}/aura-signing.keystore" "${{ runner.temp }}/ci-signing.init.gradle"
+
       - uses: actions/upload-artifact@v4
         with:
           name: aura-ai-debug-apk

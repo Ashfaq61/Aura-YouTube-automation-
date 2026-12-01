@@ -36,7 +36,13 @@ for apk in $APK_TARGET; do
 
   if [ -n "$APKSIGNER_BIN" ]; then
     METHOD="apksigner"
-    CERT_OUT="$("$APKSIGNER_BIN" verify --print-certs "$apk" 2>&1 || true)"
+    if ! CERT_OUT="$("$APKSIGNER_BIN" verify --print-certs "$apk" 2>&1)"; then
+      echo "$CERT_OUT" | tee -a "$REPORT_OUT"
+      echo "ERROR: apksigner cryptographic signature verification failed for $apk" | tee -a "$REPORT_OUT"
+      if [ "$STRICT" = "true" ]; then
+        exit 1
+      fi
+    fi
     RAW_SHA1="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-1 digest:' | head -n 1 | awk -F': ' '{print $2}' || true)"
     RAW_SHA256="$(echo "$CERT_OUT" | grep -iE 'Signer #1 certificate SHA-256 digest:' | head -n 1 | awk -F': ' '{print $2}' || true)"
     # apksigner prints hex without colons; format into XX:XX:...
